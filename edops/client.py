@@ -78,7 +78,7 @@ class KibanaClient:
         parameters: Optional[dict] = None,
         comment: Optional[str] = None,
     ) -> dict:
-        body: dict[str, Any] = {"endpoint_ids": endpoint_ids}
+        body: dict[str, Any] = {"agent_type": "endpoint", "endpoint_ids": endpoint_ids}
         if parameters:
             body["parameters"] = parameters
         if comment:
@@ -123,6 +123,31 @@ class KibanaClient:
 
     def get_endpoint_metadata(self, endpoint_id: str) -> dict:
         return self._req("GET", f"/api/endpoint/metadata/{endpoint_id}")
+
+    def list_endpoints(
+        self,
+        kuery: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict:
+        params: dict[str, Any] = {"page": page, "pageSize": page_size}
+        if kuery:
+            params["kuery"] = kuery
+        return self._req("GET", "/api/endpoint/metadata", params=params)
+
+    def search_fleet_agents(
+        self,
+        kuery: str,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict:
+        params: dict[str, Any] = {
+            "page": page,
+            "perPage": page_size,
+            "showInactive": "true",
+            "kuery": kuery,
+        }
+        return self._req("GET", "/api/fleet/agents", params=params)
 
     # ── action status & results ───────────────────────────────────────────────
 

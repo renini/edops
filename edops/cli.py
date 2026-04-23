@@ -380,6 +380,27 @@ def upload(
         _handle(exc)
 
 
+@app.command()
+def scan(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    path: Annotated[str, typer.Option(help="Full path of the file or directory to scan")],
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    wait: Annotated[bool, typer.Option("--wait", help="Poll until scan completes")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Scan a file or directory on an endpoint."""
+    client = _client()
+    try:
+        result = client.submit_action("scan", [endpoint_id], parameters={"path": path}, comment=comment)
+        if wait:
+            action_id = result["data"]["id"]
+            with out.status(f"Scanning {path} ..."):
+                result = client.wait_for_action(action_id)
+        _print_action(result, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
 # ── memory dump ────────────────────────────────────────────────────────────────
 
 
@@ -415,8 +436,9 @@ def memory_dump(
 
     client = _client()
 
+    required_cap = "memdump_process" if params["type"] == "process" else "memdump_kernel"
     with out.status("Checking endpoint capabilities..."):
-        _check_capability(client, endpoint_id, "memory_dump")
+        _check_capability(client, endpoint_id, required_cap)
 
     try:
         result = client.submit_action(
@@ -439,20 +461,13 @@ def memory_dump(
         dump_path = content.get("dump_file_path") or content.get("path")
         if dump_path:
             out.print(f"[green]Dump written on endpoint at:[/green] {dump_path}")
-            out.print(f"Retrieve it with: [bold]edr get-file {endpoint_id} --path {dump_path} --output-dir {output_dir}[/bold]")
+            out.print(f"Retrieve it with: [bold]edr get-file {endpoint_id} --path \"{dump_path}\" --output-dir {output_dir}[/bold]")
         elif ep_out.get("type") == "file":
             _save_file_output(client, result, action_id, endpoint_id, output_dir)
         else:
             out.print("[yellow]Dump action completed. Check the output below for the file path:[/yellow]")
             typer.echo(json.dumps(result.get("data", {}).get("outputs", {}), indent=2))
     except EDRError as exc:
-        msg = str(exc)
-        if "feature is disabled" in msg.lower():
-            err.print(
-                "[red]Error:[/red] Memory dump is not supported on this endpoint.\n"
-                "[dim]This feature is Windows-only and may require a Platinum or higher license.[/dim]"
-            )
-            raise typer.Exit(1)
         _handle(exc)
 
 
@@ -532,6 +547,99 @@ def actions(
                 f"[{color}]{s}[/{color}]",
                 ", ".join(item.get("agents", []))[:40],
                 (item.get("startedAt") or "")[:19],
+            )
+        out.print(t)
+    except EDRError as exc:
+        _handle(exc)
+
+
+def _mac_to_colon(mac: str) -> str:
+    return mac.lower().replace("-", ":").replace(".", ":")
+
+
+def _mac_to_dash(mac: str) -> str:
+    return mac.lower().replace(":", "-").replace(".", "-")
+
+
+def _build_fleet_kuery(term: str) -> str:
+    """KQL for /api/fleet/agents — mirrors the format that works in Kibana.
+    Trailing wildcards supplied by the user are stripped; we always append one
+    to the hostname clause ourselves so prefix search always works.
+    MAC is searched in both colon and dash format since storage varies.
+    """
+    base      = term.rstrip("*")
+    esc       = base.replace("\\", "\\\\").replace('"', '\\"')
+    mac_colon = _mac_to_colon(base).replace('"', '\\"')
+    mac_dash  = _mac_to_dash(base).replace('"', '\\"')
+    parts = [
+        f'local_metadata.host.hostname:"{esc}*"',
+        f'local_metadata.host.ip:"{esc}"',
+        f'local_metadata.host.mac:"{mac_colon}"',
+        f'local_metadata.host.mac:"{mac_dash}"',
+        f'local_metadata.elastic.agent.id:"{esc}"',
+    ]
+    return "(" + " OR ".join(parts) + ")"
+
+
+@app.command()
+def search(
+    query: Annotated[str, typer.Argument(help="Hostname (prefix), IP address, or MAC address")],
+    as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+):
+    """Search enrolled Fleet agents by hostname, IP, or MAC address."""
+    client = _client()
+    try:
+        result = client.search_fleet_agents(kuery=_build_fleet_kuery(query.strip()))
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+        items = result.get("items", [])
+        if not items:
+            out.print(f"[yellow]No agents found matching '{query}'[/yellow]")
+            return
+        total = result.get("total", len(items))
+        t = Table(title=f"Agents matching '{query}'  ({total} found)")
+        t.add_column("AGENT ID", style="cyan", no_wrap=True)
+        t.add_column("HOSTNAME")
+        t.add_column("OS")
+        t.add_column("IP")
+        t.add_column("MAC")
+        t.add_column("STATUS")
+        t.add_column("VERSION")
+        t.add_column("LAST SEEN", no_wrap=True)
+        for item in items:
+            lm       = item.get("local_metadata", {})
+            host     = lm.get("host", {})
+            os_info  = host.get("os", {}) or lm.get("os", {})
+            all_ips  = host.get("ip", [])
+            routable = [
+                ip for ip in all_ips
+                if not ip.startswith("127.")
+                and ip != "::1"
+                and not ip.lower().startswith("fe80")
+            ]
+            display_ip  = routable[0] if routable else (all_ips[0] if all_ips else "")
+            macs        = host.get("mac", [])
+            display_mac = macs[0] if macs else ""
+            os_display  = (
+                os_info.get("full")
+                or os_info.get("name")
+                or os_info.get("platform")
+                or os_info.get("type")
+                or ""
+            )
+            status      = item.get("status", "unknown")
+            s_color     = {"online": "green", "offline": "red", "updating": "yellow", "enrolling": "yellow"}.get(status, "dim")
+            version     = lm.get("elastic", {}).get("agent", {}).get("version") or item.get("agent", {}).get("version", "")
+            t.add_row(
+                item.get("id", ""),
+                host.get("hostname") or host.get("name", ""),
+                os_display,
+                display_ip,
+                display_mac,
+                f"[{s_color}]{status}[/{s_color}]",
+                version,
+                (item.get("last_checkin") or "")[:19].replace("T", " "),
             )
         out.print(t)
     except EDRError as exc:
@@ -665,6 +773,7 @@ def _save_file_output(
     outputs = data.get("outputs", {})
     ep_out = outputs.get(endpoint_id, {})
     otype = ep_out.get("type")
+    content = ep_out.get("content", {})
 
     if not outputs:
         err.print(
@@ -674,18 +783,25 @@ def _save_file_output(
         )
         return
 
-    if otype != "file":
+    # "file" type — classic download response
+    if otype == "file":
+        file_id = content.get("file_id") or f"{action_id}.{endpoint_id}"
+        file_name = content.get("file_name", "result.zip")
+
+    # "json" type with a downloadUri — get-file / memory-dump returns this format
+    elif otype == "json" and content.get("downloadUri"):
+        file_id = f"{action_id}.{endpoint_id}"
+        contents = content.get("contents", [])
+        src_name = contents[0].get("file_name", "result") if contents else "result"
+        file_name = src_name + ".zip"
+
+    else:
         err.print(
-            f"[yellow]Warning:[/yellow] expected output type 'file' but got "
+            f"[yellow]Warning:[/yellow] expected downloadable output but got "
             f"[bold]{otype!r}[/bold] for endpoint [cyan]{endpoint_id}[/cyan].\n"
             f"Run [bold]edr status {action_id} --json[/bold] to inspect the raw output."
         )
         return
-
-    content = ep_out.get("content", {})
-    # file_id format for Elastic Defend: {action_id}.{agent_id}
-    file_id = content.get("file_id") or f"{action_id}.{endpoint_id}"
-    file_name = content.get("file_name", "result.zip")
 
     out_path = Path(output_dir).resolve() / file_name
     out_path.parent.mkdir(parents=True, exist_ok=True)
