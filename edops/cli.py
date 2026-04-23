@@ -1,0 +1,879 @@
+from __future__ import annotations
+
+import io
+import itertools
+import json
+import sys
+import threading
+import time
+import zipfile
+from pathlib import Path
+from typing import Annotated, Optional
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
+
+from .client import EDRError, KibanaClient
+from .config import Config, load_config, save_config
+
+app = typer.Typer(
+    name="edr",
+    help="Elastic Security / Defend EDR response actions CLI (Elastic 9.x)",
+    no_args_is_help=True,
+    rich_markup_mode="rich",
+)
+config_app = typer.Typer(help="Manage connection configuration", no_args_is_help=True)
+app.add_typer(config_app, name="config")
+
+out = Console()
+err = Console(stderr=True)
+
+# ── helpers ────────────────────────────────────────────────────────────────────
+
+
+def _client() -> KibanaClient:
+    try:
+        return KibanaClient(load_config())
+    except EDRError as exc:
+        err.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(1)
+
+
+def _check_capability(client: KibanaClient, endpoint_id: str, capability: str) -> None:
+    """Fetch endpoint metadata and abort if the capability is not advertised.
+
+    Silently passes when metadata can't be fetched so a network hiccup doesn't
+    block the action — the API itself will reject it with a clear error.
+    """
+    try:
+        meta = client.get_endpoint_metadata(endpoint_id)
+    except EDRError:
+        return
+
+    ep = meta.get("metadata", {}).get("Endpoint", {})
+    capabilities: list[str] = ep.get("capabilities", [])
+    os_name: str = meta.get("metadata", {}).get("host", {}).get("os", {}).get("name", "")
+
+    if capabilities and capability not in capabilities:
+        os_hint = f" (host OS: [bold]{os_name}[/bold])" if os_name else ""
+        err.print(
+            f"[red]Error:[/red] endpoint does not support '{capability}'{os_hint}.\n"
+            f"Advertised capabilities: {', '.join(capabilities)}"
+        )
+        raise typer.Exit(1)
+
+
+def _print_action(data: dict, as_json: bool) -> None:
+    if as_json:
+        typer.echo(json.dumps(data, indent=2))
+        return
+    d = data.get("data", data)
+    out.print(f"[bold cyan]Action ID:[/bold cyan]  {d.get('id', 'N/A')}")
+    out.print(f"[cyan]Command:[/cyan]    {d.get('command', d.get('action', 'N/A'))}")
+    status = d.get("status", "pending")
+    color = "green" if status == "successful" else ("red" if status == "failed" else "yellow")
+    out.print(f"[cyan]Status:[/cyan]     [{color}]{status}[/{color}]")
+    out.print(f"[cyan]Agents:[/cyan]     {', '.join(d.get('agents', []))}")
+    out.print(f"[cyan]Started:[/cyan]    {d.get('startedAt', 'N/A')}")
+
+
+def _handle(exc: EDRError) -> None:
+    err.print(f"[red]Error:[/red] {exc}")
+    raise typer.Exit(1)
+
+
+# ── config ─────────────────────────────────────────────────────────────────────
+
+
+@config_app.command("set")
+def config_set(
+    url: Annotated[Optional[str], typer.Option(help="Kibana URL, e.g. https://kibana:5601")] = None,
+    api_key: Annotated[Optional[str], typer.Option(help="API key (base64 id:key)")] = None,
+    username: Annotated[Optional[str], typer.Option(help="Username for basic auth")] = None,
+    password: Annotated[Optional[str], typer.Option(help="Password for basic auth")] = None,
+    space_id: Annotated[Optional[str], typer.Option(help="Kibana space ID")] = None,
+    ca_cert: Annotated[Optional[str], typer.Option(help="Path to CA certificate bundle")] = None,
+    no_verify_ssl: Annotated[bool, typer.Option("--no-verify-ssl", help="Disable TLS verification")] = False,
+):
+    """Set connection configuration (stored in ~/.config/elastic-edr/config.json)."""
+    cfg = load_config()
+    if url is not None:
+        cfg.url = url
+    if api_key is not None:
+        cfg.api_key = api_key
+    if username is not None:
+        cfg.username = username
+    if password is not None:
+        cfg.password = password
+    if space_id is not None:
+        cfg.space_id = space_id
+    if ca_cert is not None:
+        cfg.ca_cert = ca_cert
+    if no_verify_ssl:
+        cfg.verify_ssl = False
+    save_config(cfg)
+    out.print("[green]Configuration saved.[/green]")
+
+
+@config_app.command("show")
+def config_show():
+    """Show current configuration."""
+    cfg = load_config()
+    t = Table(show_header=False, box=None)
+    t.add_column("Key", style="cyan", min_width=12)
+    t.add_column("Value")
+
+    def mask(s: str) -> str:
+        return ("*" * 8 + s[-4:]) if len(s) > 8 else ("*" * len(s) if s else "[dim]not set[/dim]")
+
+    t.add_row("url", cfg.url or "[dim]not set[/dim]")
+    t.add_row("api_key", mask(cfg.api_key))
+    t.add_row("username", cfg.username or "[dim]not set[/dim]")
+    t.add_row("password", mask(cfg.password))
+    t.add_row("space_id", cfg.space_id)
+    t.add_row("verify_ssl", str(cfg.verify_ssl))
+    t.add_row("ca_cert", cfg.ca_cert or "[dim]not set[/dim]")
+    out.print(t)
+
+
+# ── isolation ──────────────────────────────────────────────────────────────────
+
+
+@app.command()
+def isolate(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    wait: Annotated[bool, typer.Option("--wait", help="Poll until action completes")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Isolate a host from the network."""
+    client = _client()
+    try:
+        result = client.submit_action("isolate", [endpoint_id], comment=comment)
+        if wait:
+            with out.status("Waiting for isolation to complete..."):
+                result = client.wait_for_action(result["data"]["id"])
+        _print_action(result, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
+@app.command()
+def unisolate(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    wait: Annotated[bool, typer.Option("--wait", help="Poll until action completes")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Release a host from network isolation."""
+    client = _client()
+    try:
+        result = client.submit_action("unisolate", [endpoint_id], comment=comment)
+        if wait:
+            with out.status("Waiting..."):
+                result = client.wait_for_action(result["data"]["id"])
+        _print_action(result, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
+# ── process management ─────────────────────────────────────────────────────────
+
+
+@app.command()
+def processes(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    no_wait: Annotated[bool, typer.Option("--no-wait", help="Return action ID without waiting")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """List running processes on an endpoint."""
+    client = _client()
+    try:
+        result = client.submit_action("running_procs", [endpoint_id])
+        action_id = result["data"]["id"]
+        if no_wait:
+            _print_action(result, as_json)
+            return
+        with out.status("Retrieving process list..."):
+            result = client.wait_for_action(action_id)
+        _print_processes(result, endpoint_id, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
+def _print_processes(result: dict, endpoint_id: str, as_json: bool) -> None:
+    if as_json:
+        typer.echo(json.dumps(result, indent=2))
+        return
+    data = result.get("data", {})
+    ep_out = data.get("outputs", {}).get(endpoint_id, {})
+    entries = ep_out.get("content", {}).get("entries", [])
+    if not entries:
+        out.print("[yellow]No process data returned (action may still be pending).[/yellow]")
+        return
+    t = Table(title=f"Processes — {endpoint_id}")
+    t.add_column("USER")
+    t.add_column("PID", style="cyan", justify="right")
+    t.add_column("ENTITY ID", style="dim")
+    t.add_column("COMMAND")
+    for p in entries:
+        t.add_row(
+            p.get("user", ""),
+            str(p.get("pid", "")),
+            p.get("entity_id", ""),
+            p.get("command", ""),
+        )
+    out.print(t)
+
+
+@app.command("kill-process")
+def kill_process(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    pid: Annotated[Optional[int], typer.Option(help="Process ID")] = None,
+    entity_id: Annotated[Optional[str], typer.Option(help="Process entity_id")] = None,
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    wait: Annotated[bool, typer.Option("--wait", help="Poll until action completes")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Terminate a process on an endpoint."""
+    if pid is None and entity_id is None:
+        err.print("[red]Error:[/red] Provide --pid or --entity-id")
+        raise typer.Exit(1)
+    params: dict = {}
+    if pid is not None:
+        params["pid"] = pid
+    if entity_id is not None:
+        params["entity_id"] = entity_id
+    client = _client()
+    try:
+        result = client.submit_action("kill_process", [endpoint_id], parameters=params, comment=comment)
+        if wait:
+            with out.status("Waiting..."):
+                result = client.wait_for_action(result["data"]["id"])
+        _print_action(result, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
+@app.command("suspend-process")
+def suspend_process(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    pid: Annotated[Optional[int], typer.Option(help="Process ID")] = None,
+    entity_id: Annotated[Optional[str], typer.Option(help="Process entity_id")] = None,
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    wait: Annotated[bool, typer.Option("--wait", help="Poll until action completes")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Suspend a process on an endpoint."""
+    if pid is None and entity_id is None:
+        err.print("[red]Error:[/red] Provide --pid or --entity-id")
+        raise typer.Exit(1)
+    params: dict = {}
+    if pid is not None:
+        params["pid"] = pid
+    if entity_id is not None:
+        params["entity_id"] = entity_id
+    client = _client()
+    try:
+        result = client.submit_action("suspend_process", [endpoint_id], parameters=params, comment=comment)
+        if wait:
+            with out.status("Waiting..."):
+                result = client.wait_for_action(result["data"]["id"])
+        _print_action(result, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
+# ── file operations ────────────────────────────────────────────────────────────
+
+
+@app.command("get-file")
+def get_file(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    path: Annotated[str, typer.Option(help="Absolute path of file to retrieve")],
+    output_dir: Annotated[str, typer.Option(help="Directory to save the retrieved zip")] = ".",
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Retrieve a file from an endpoint (saved as password-protected zip, password: elastic)."""
+    client = _client()
+    try:
+        result = client.submit_action("get_file", [endpoint_id], parameters={"path": path}, comment=comment)
+        action_id = result["data"]["id"]
+        with out.status(f"Retrieving {path} ..."):
+            result = client.wait_for_action(action_id, wait_for_outputs=True)
+
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+
+        _save_file_output(client, result, action_id, endpoint_id, output_dir)
+    except EDRError as exc:
+        _handle(exc)
+
+
+@app.command()
+def execute(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    command: Annotated[str, typer.Option(help="Shell command to run")],
+    timeout: Annotated[int, typer.Option(help="Command timeout in seconds (max 600)")] = 60,
+    output_dir: Annotated[Optional[str], typer.Option(help="Save output zip to this directory")] = None,
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    no_wait: Annotated[bool, typer.Option("--no-wait", help="Return action ID without waiting")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Execute a shell command on an endpoint."""
+    client = _client()
+    try:
+        params = {"command": command, "timeout": timeout}
+        result = client.submit_action("execute", [endpoint_id], parameters=params, comment=comment)
+        action_id = result["data"]["id"]
+        if no_wait:
+            _print_action(result, as_json)
+            return
+        with out.status("Executing command..."):
+            result = client.wait_for_action(action_id, timeout=timeout + 30)
+
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+
+        data = result.get("data", {})
+        ep_out = data.get("outputs", {}).get(endpoint_id, {})
+        otype = ep_out.get("type")
+
+        if otype == "json":
+            content = ep_out.get("content", {})
+            if stdout := content.get("stdout", ""):
+                out.print(f"[bold]stdout:[/bold]\n{stdout}")
+            if stderr := content.get("stderr", ""):
+                out.print(f"[bold yellow]stderr:[/bold yellow]\n{stderr}")
+            rc = content.get("return_code", content.get("exit_code"))
+            if rc is not None:
+                out.print(f"[bold]return code:[/bold] {rc}")
+        elif otype == "file" and output_dir:
+            _save_file_output(client, result, action_id, endpoint_id, output_dir)
+        else:
+            _print_action(result, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
+@app.command()
+def upload(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    file: Annotated[str, typer.Option(help="Local file to upload")],
+    overwrite: Annotated[bool, typer.Option("--overwrite", help="Overwrite if file exists")] = False,
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Upload a file to an endpoint."""
+    client = _client()
+    try:
+        with out.status(f"Uploading {file} ..."):
+            result = client.upload_file([endpoint_id], file, overwrite=overwrite, comment=comment)
+        _print_action(result, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
+# ── memory dump ────────────────────────────────────────────────────────────────
+
+
+@app.command("memory-dump")
+def memory_dump(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    kernel: Annotated[bool, typer.Option("--kernel", help="Full kernel memory dump (default)")] = False,
+    pid: Annotated[Optional[int], typer.Option(help="Process ID for a process-level dump")] = None,
+    entity_id: Annotated[Optional[str], typer.Option(help="Process entity_id for a process-level dump")] = None,
+    output_dir: Annotated[str, typer.Option(help="Directory to save retrieved dump zip")] = ".",
+    comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Capture a memory dump from an endpoint (Windows only).
+
+    Defaults to a full kernel dump (--kernel). For a process dump provide
+    --pid or --entity-id.
+
+    Checks endpoint capabilities before submitting. The dump is written to the
+    endpoint first; when complete the output contains the remote path — use
+    'edr get-file' to retrieve it.
+    """
+    if pid is not None and entity_id is not None:
+        err.print("[red]Error:[/red] Provide --pid or --entity-id, not both")
+        raise typer.Exit(1)
+
+    if pid is not None:
+        params: dict = {"type": "process", "pid": pid}
+    elif entity_id is not None:
+        params = {"type": "process", "entity_id": entity_id}
+    else:
+        params = {"type": "kernel"}
+
+    client = _client()
+
+    with out.status("Checking endpoint capabilities..."):
+        _check_capability(client, endpoint_id, "memory_dump")
+
+    try:
+        result = client.submit_action(
+            "memory_dump", [endpoint_id],
+            parameters=params,
+            comment=comment,
+        )
+        action_id = result["data"]["id"]
+        with out.status("Capturing memory dump (this may take several minutes)..."):
+            result = client.wait_for_action(action_id, timeout=600, wait_for_outputs=True)
+
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+
+        data = result.get("data", {})
+        ep_out = data.get("outputs", {}).get(endpoint_id, {})
+        content = ep_out.get("content", {})
+
+        dump_path = content.get("dump_file_path") or content.get("path")
+        if dump_path:
+            out.print(f"[green]Dump written on endpoint at:[/green] {dump_path}")
+            out.print(f"Retrieve it with: [bold]edr get-file {endpoint_id} --path {dump_path} --output-dir {output_dir}[/bold]")
+        elif ep_out.get("type") == "file":
+            _save_file_output(client, result, action_id, endpoint_id, output_dir)
+        else:
+            out.print("[yellow]Dump action completed. Check the output below for the file path:[/yellow]")
+            typer.echo(json.dumps(result.get("data", {}).get("outputs", {}), indent=2))
+    except EDRError as exc:
+        msg = str(exc)
+        if "feature is disabled" in msg.lower():
+            err.print(
+                "[red]Error:[/red] Memory dump is not supported on this endpoint.\n"
+                "[dim]This feature is Windows-only and may require a Platinum or higher license.[/dim]"
+            )
+            raise typer.Exit(1)
+        _handle(exc)
+
+
+# ── action status ──────────────────────────────────────────────────────────────
+
+
+@app.command()
+def status(
+    action_id: Annotated[str, typer.Argument(help="Action ID to inspect")],
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """Get the status and output of a response action."""
+    client = _client()
+    try:
+        result = client.get_action(action_id)
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+        _print_action(result, as_json)
+        data = result.get("data", {})
+        agent_state = data.get("agentState", {})
+        if agent_state:
+            t = Table(title="Agent state")
+            t.add_column("Agent ID", style="cyan")
+            t.add_column("Completed")
+            t.add_column("Successful")
+            t.add_column("Completed at")
+            for agent, s in agent_state.items():
+                ok = s.get("wasSuccessful")
+                t.add_row(
+                    agent,
+                    "yes" if s.get("isCompleted") else "no",
+                    "[green]yes[/green]" if ok else "[red]no[/red]",
+                    s.get("completedAt", ""),
+                )
+            out.print(t)
+        if errors := data.get("errors", []):
+            out.print(f"[red]Errors:[/red] {'; '.join(errors)}")
+    except EDRError as exc:
+        _handle(exc)
+
+
+@app.command()
+def actions(
+    endpoint_id: Annotated[Optional[str], typer.Option(help="Filter by endpoint agent ID")] = None,
+    command: Annotated[Optional[str], typer.Option(help="Filter by command type")] = None,
+    page: Annotated[int, typer.Option(help="Page number")] = 1,
+    page_size: Annotated[int, typer.Option(help="Results per page (max 100)")] = 20,
+    as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+):
+    """List recent response actions."""
+    client = _client()
+    try:
+        result = client.list_actions(
+            endpoint_ids=[endpoint_id] if endpoint_id else None,
+            commands=[command] if command else None,
+            page=page,
+            page_size=page_size,
+        )
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+        items = result.get("data", [])
+        total = result.get("total", len(items))
+        t = Table(title=f"Response actions  (total: {total})")
+        t.add_column("ID", style="cyan")
+        t.add_column("Command")
+        t.add_column("Status")
+        t.add_column("Agents")
+        t.add_column("Started", no_wrap=True)
+        for item in items:
+            s = item.get("status", "pending")
+            color = "green" if s == "successful" else ("red" if s == "failed" else "yellow")
+            t.add_row(
+                item.get("id", "")[:36],
+                item.get("command", ""),
+                f"[{color}]{s}[/{color}]",
+                ", ".join(item.get("agents", []))[:40],
+                (item.get("startedAt") or "")[:19],
+            )
+        out.print(t)
+    except EDRError as exc:
+        _handle(exc)
+
+
+@app.command()
+def metadata(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+):
+    """Show endpoint metadata: OS, agent version, policy, capabilities."""
+    client = _client()
+    try:
+        result = client.get_endpoint_metadata(endpoint_id)
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+        _print_metadata(result)
+    except EDRError as exc:
+        _handle(exc)
+
+
+def _print_metadata(data: dict) -> None:
+    meta      = data.get("metadata", {})
+    host      = meta.get("host", {})
+    agent     = meta.get("agent", {})
+    endpoint  = meta.get("Endpoint", {})
+    os_info   = host.get("os", {})
+    policy    = endpoint.get("policy", {}).get("applied", {})
+    state     = endpoint.get("state", {})
+    host_status   = data.get("host_status", "unknown")
+    last_checkin  = data.get("last_checkin", "")
+
+    hostname = host.get("hostname") or host.get("name", "unknown")
+
+    status_color = {
+        "healthy": "green", "offline": "red",
+        "updating": "yellow", "inactive": "dim", "unenrolled": "dim",
+    }.get(host_status, "white")
+
+    # Keep only non-loopback, non-link-local IPs for the summary line
+    all_ips = host.get("ip", [])
+    routable = [
+        ip for ip in all_ips
+        if not ip.startswith("127.")
+        and ip != "::1"
+        and not ip.lower().startswith("fe80")
+    ]
+    display_ips = routable or all_ips
+
+    def row(label: str, value: str) -> None:
+        t.add_row(f"  [dim]{label}[/dim]", value)
+
+    t = Table(show_header=False, box=None, padding=(0, 1), show_edge=False)
+    t.add_column("key", style="default", min_width=18, no_wrap=True)
+    t.add_column("value")
+
+    # ── HOST ──────────────────────────────────────────────────────────────────
+    t.add_row("[bold cyan]HOST[/bold cyan]", "")
+    os_full    = os_info.get("full") or os_info.get("name", "")
+    os_variant = os_info.get("Ext", {}).get("variant", "")
+    os_arch    = host.get("architecture", "")
+    os_label   = os_full
+    if os_variant and os_variant.lower() not in os_full.lower():
+        os_label += f" ({os_variant})"
+    if os_arch:
+        os_label += f"  [dim]{os_arch}[/dim]"
+    row("OS", os_label)
+    if kernel := os_info.get("kernel", ""):
+        row("Kernel", kernel)
+    row("Hostname", hostname)
+    row("IP", "   ".join(display_ips))
+    if macs := host.get("mac", []):
+        row("MAC", "   ".join(macs))
+    if last_checkin:
+        row("Last seen", last_checkin.replace("T", " ").rstrip("Z") + " UTC")
+    t.add_row("", "")
+
+    # ── AGENT / ENDPOINT ──────────────────────────────────────────────────────
+    t.add_row("[bold cyan]AGENT[/bold cyan]", "")
+    row("ID", agent.get("id", ""))
+    row("Version", agent.get("version", ""))
+    row("Status", endpoint.get("status", ""))
+
+    isolated = state.get("isolation", False)
+    row("Isolated", "[red]yes[/red]" if isolated else "[green]no[/green]")
+
+    tamper = state.get("tamper_protection", False)
+    row("Tamper protection", "[green]enabled[/green]" if tamper else "[dim]disabled[/dim]")
+
+    if policy:
+        p_status = policy.get("status", "")
+        p_color  = "green" if p_status == "success" else "yellow"
+        p_ver    = policy.get("version", "")
+        row(
+            "Policy",
+            f"{policy.get('name', '')}  "
+            f"[dim]v{p_ver}  [{p_color}]{p_status}[/{p_color}][/dim]",
+        )
+    t.add_row("", "")
+
+    # ── CAPABILITIES ─────────────────────────────────────────────────────────
+    caps = endpoint.get("capabilities", [])
+    t.add_row("[bold cyan]CAPABILITIES[/bold cyan]", "")
+    if caps:
+        row("", "   ".join(f"[cyan]{c}[/cyan]" for c in caps))
+    else:
+        row("", "[dim]none reported[/dim]")
+
+    title = Text()
+    title.append(hostname, style="bold")
+    title.append("  [", style="dim")
+    title.append(host_status, style=status_color)
+    title.append("]", style="dim")
+
+    out.print(Panel(t, title=title, border_style="bright_black", padding=(1, 2)))
+
+
+# ── shared file-download helper ────────────────────────────────────────────────
+
+
+def _save_file_output(
+    client: KibanaClient,
+    result: dict,
+    action_id: str,
+    endpoint_id: str,
+    output_dir: str,
+) -> None:
+    data = result.get("data", {})
+    outputs = data.get("outputs", {})
+    ep_out = outputs.get(endpoint_id, {})
+    otype = ep_out.get("type")
+
+    if not outputs:
+        err.print(
+            f"[yellow]Warning:[/yellow] action [cyan]{action_id}[/cyan] completed "
+            f"but no outputs were returned yet.\n"
+            f"Run [bold]edr status {action_id}[/bold] to check again."
+        )
+        return
+
+    if otype != "file":
+        err.print(
+            f"[yellow]Warning:[/yellow] expected output type 'file' but got "
+            f"[bold]{otype!r}[/bold] for endpoint [cyan]{endpoint_id}[/cyan].\n"
+            f"Run [bold]edr status {action_id} --json[/bold] to inspect the raw output."
+        )
+        return
+
+    content = ep_out.get("content", {})
+    # file_id format for Elastic Defend: {action_id}.{agent_id}
+    file_id = content.get("file_id") or f"{action_id}.{endpoint_id}"
+    file_name = content.get("file_name", "result.zip")
+
+    out_path = Path(output_dir).resolve() / file_name
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out.status(f"Downloading {file_name} ..."):
+        data_bytes = client.download_file(action_id, file_id)
+    out_path.write_bytes(data_bytes)
+    out.print(f"[green]Saved:[/green] {out_path}  [dim](zip password: elastic)[/dim]")
+
+
+# ── shell ──────────────────────────────────────────────────────────────────────
+
+
+class _Spinner:
+    """Thread-based spinner — doesn't conflict with prompt_toolkit's terminal control."""
+
+    _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+    def __init__(self, msg: str = "running") -> None:
+        self._msg = msg
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._spin, daemon=True)
+
+    def _spin(self) -> None:
+        for ch in itertools.cycle(self._FRAMES):
+            if self._stop.is_set():
+                sys.stderr.write("\r\033[K")
+                sys.stderr.flush()
+                return
+            sys.stderr.write(f"\r{ch} {self._msg}  ")
+            sys.stderr.flush()
+            time.sleep(0.08)
+
+    def __enter__(self) -> "_Spinner":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._stop.set()
+        self._thread.join()
+
+
+def _parse_zip_output(data: bytes) -> tuple[str, str, Optional[int]]:
+    """Extract stdout, stderr, return code from an Elastic execute output zip (password: elastic)."""
+    stdout = ""
+    stderr = ""
+    rc: Optional[int] = None
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+
+            for candidate in ("stdout", "stdout.txt", "output.txt", "output"):
+                if candidate in names:
+                    stdout = zf.read(candidate, pwd=b"elastic").decode("utf-8", errors="replace")
+                    break
+
+            for candidate in ("stderr", "stderr.txt"):
+                if candidate in names:
+                    stderr = zf.read(candidate, pwd=b"elastic").decode("utf-8", errors="replace")
+                    break
+
+            for candidate in ("return_code", "exit_code", "returncode", "status"):
+                if candidate in names:
+                    try:
+                        rc = int(zf.read(candidate, pwd=b"elastic").decode().strip())
+                    except (ValueError, UnicodeDecodeError):
+                        pass
+                    break
+
+            # Fallback: no known names found — concatenate every readable file
+            if not stdout and not stderr:
+                _skip = {"return_code", "exit_code", "returncode", "status"}
+                for name in names:
+                    if name in _skip:
+                        continue
+                    try:
+                        stdout += zf.read(name, pwd=b"elastic").decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+
+    except zipfile.BadZipFile:
+        stdout = data.decode("utf-8", errors="replace")
+
+    return stdout, stderr, rc
+
+
+def _emit(text: str, dest: "io.TextIOBase" = sys.stdout) -> None:
+    if not text:
+        return
+    dest.write(text)
+    if not text.endswith("\n"):
+        dest.write("\n")
+    dest.flush()
+
+
+@app.command()
+def shell(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    timeout: Annotated[int, typer.Option(help="Per-command timeout in seconds (max 600)")] = 60,
+):
+    """Interactive command shell on an endpoint via EDR execute actions.
+
+    Each command is dispatched as an execute response action. stdout/stderr are
+    extracted from the returned password-protected zip (password: elastic) and
+    printed to the terminal as if running locally.
+
+    Exit with Ctrl+D, type 'exit' / 'quit', or press Ctrl+C twice.
+    """
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.history import InMemoryHistory
+
+    client = _client()
+    short = endpoint_id[:8]
+
+    out.print(f"\n[bold]EDR Shell[/bold]  [cyan]{endpoint_id}[/cyan]")
+    out.print("[dim]Ctrl+D or 'exit' to quit  ·  commands routed via Kibana execute action[/dim]\n")
+
+    session: PromptSession = PromptSession(history=InMemoryHistory())
+    prompt_str = f"[{short}]> "
+    interrupt_count = 0
+
+    while True:
+        try:
+            cmd = session.prompt(prompt_str)
+            interrupt_count = 0
+        except EOFError:
+            print()
+            break
+        except KeyboardInterrupt:
+            interrupt_count += 1
+            if interrupt_count >= 2:
+                print()
+                break
+            print("(Ctrl+C again or Ctrl+D to exit)")
+            continue
+
+        cmd = cmd.strip()
+        if not cmd:
+            continue
+        if cmd in ("exit", "quit"):
+            break
+
+        try:
+            params: dict = {"command": cmd, "timeout": timeout}
+            with _Spinner("submitting"):
+                result = client.submit_action("execute", [endpoint_id], parameters=params)
+            action_id = result["data"]["id"]
+
+            with _Spinner("waiting"):
+                result = client.wait_for_action(action_id, timeout=timeout + 30)
+
+            data = result.get("data", {})
+            ep_out = data.get("outputs", {}).get(endpoint_id, {})
+            otype = ep_out.get("type")
+            rc: Optional[int] = None
+
+            if otype == "file":
+                content = ep_out.get("content", {})
+                file_id = content.get("file_id") or f"{action_id}.{endpoint_id}"
+                with _Spinner("downloading"):
+                    raw = client.download_file(action_id, file_id)
+                stdout_text, stderr_text, rc = _parse_zip_output(raw)
+                _emit(stdout_text, sys.stdout)
+                _emit(stderr_text, sys.stderr)
+
+            elif otype == "json":
+                content = ep_out.get("content", {})
+                _emit(content.get("stdout", ""), sys.stdout)
+                _emit(content.get("stderr", ""), sys.stderr)
+                rc = content.get("return_code", content.get("exit_code"))
+
+            else:
+                sys.stderr.write(f"[no output — action status: {data.get('status')}]\n")
+                sys.stderr.flush()
+
+            if rc is not None and rc != 0:
+                sys.stderr.write(f"\033[2m[exit {rc}]\033[0m\n")
+                sys.stderr.flush()
+
+        except EDRError as exc:
+            sys.stderr.write(f"\033[31mError:\033[0m {exc}\n")
+            sys.stderr.flush()
+        except KeyboardInterrupt:
+            sys.stderr.write("\n[interrupted]\n")
+            sys.stderr.flush()
+
+    out.print("\n[dim]Shell session ended.[/dim]")
+
+
+if __name__ == "__main__":
+    app()
