@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import itertools
 import json
+import shlex
 import sys
 import threading
 import time
@@ -58,12 +59,11 @@ def _check_capability(client: KibanaClient, endpoint_id: str, capability: str) -
     os_name: str = meta.get("metadata", {}).get("host", {}).get("os", {}).get("name", "")
 
     if capabilities and capability not in capabilities:
-        os_hint = f" (host OS: [bold]{os_name}[/bold])" if os_name else ""
-        err.print(
-            f"[red]Error:[/red] endpoint does not support '{capability}'{os_hint}.\n"
+        os_hint = f" (host OS: {os_name})" if os_name else ""
+        raise EDRError(
+            f"endpoint does not support '{capability}'{os_hint}. "
             f"Advertised capabilities: {', '.join(capabilities)}"
         )
-        raise typer.Exit(1)
 
 
 def _print_action(data: dict, as_json: bool) -> None:
@@ -435,12 +435,10 @@ def memory_dump(
         params = {"type": "kernel"}
 
     client = _client()
-
     required_cap = "memdump_process" if params["type"] == "process" else "memdump_kernel"
-    with out.status("Checking endpoint capabilities..."):
-        _check_capability(client, endpoint_id, required_cap)
-
     try:
+        with out.status("Checking endpoint capabilities..."):
+            _check_capability(client, endpoint_id, required_cap)
         result = client.submit_action(
             "memory_dump", [endpoint_id],
             parameters=params,
@@ -536,6 +534,7 @@ def actions(
         t.add_column("ID", style="cyan")
         t.add_column("Command")
         t.add_column("Status")
+        t.add_column("By")
         t.add_column("Agents")
         t.add_column("Started", no_wrap=True)
         for item in items:
@@ -545,6 +544,7 @@ def actions(
                 item.get("id", "")[:36],
                 item.get("command", ""),
                 f"[{color}]{s}[/{color}]",
+                item.get("createdBy", ""),
                 ", ".join(item.get("agents", []))[:40],
                 (item.get("startedAt") or "")[:19],
             )
@@ -989,6 +989,475 @@ def shell(
             sys.stderr.flush()
 
     out.print("\n[dim]Shell session ended.[/dim]")
+
+
+# ── console helpers ────────────────────────────────────────────────────────────
+
+
+def _get_opt(args: list[str], flag: str) -> Optional[str]:
+    """Return the value following *flag* in *args*, or None if absent."""
+    try:
+        i = args.index(flag)
+        return args[i + 1] if i + 1 < len(args) else None
+    except ValueError:
+        return None
+
+
+def _parse_pid_entity(args: list[str]) -> tuple[Optional[int], Optional[str]]:
+    pid_str   = _get_opt(args, "--pid")
+    entity_id = _get_opt(args, "--entity-id")
+    pid: Optional[int] = None
+    if pid_str is not None:
+        try:
+            pid = int(pid_str)
+        except ValueError:
+            pass
+    return pid, entity_id
+
+
+class _ConsoleCompleter:
+    """prompt_toolkit completer for the EDR interactive console."""
+
+    async def get_completions_async(self, document, complete_event):
+        for item in self.get_completions(document, complete_event):
+            yield item
+
+    _OPTS: dict[str, list[str]] = {
+        "isolate":         [],
+        "unisolate":       [],
+        "processes":       [],
+        "kill-process":    ["--pid", "--entity-id"],
+        "suspend-process": ["--pid", "--entity-id"],
+        "get-file":        ["--path", "--output-dir"],
+        "execute":         ["--command", "--timeout", "--output-dir"],
+        "upload":          ["--file", "--overwrite"],
+        "scan":            ["--path", "--wait"],
+        "memory-dump":     ["--kernel", "--pid", "--entity-id", "--output-dir"],
+        "status":          [],
+        "actions":         [],
+        "metadata":        [],
+        "shell":           [],
+        "comment":         [],
+        "help":            [],
+        "exit":            [],
+        "quit":            [],
+    }
+
+    def get_completions(self, document, complete_event):
+        from prompt_toolkit.completion import Completion
+
+        text  = document.text_before_cursor
+        words = text.split()
+
+        # Complete command name
+        if not words or (len(words) == 1 and not text.endswith(" ")):
+            prefix = words[0] if words else ""
+            for cmd in self._OPTS:
+                if cmd.startswith(prefix):
+                    yield Completion(cmd, start_position=-len(prefix))
+            return
+
+        cmd = words[0]
+        if cmd not in self._OPTS:
+            return
+
+        # Complete option flags — skip flags already present
+        used   = {w for w in words[1:] if w.startswith("-")}
+        prefix = "" if text.endswith(" ") else words[-1]
+        for flag in self._OPTS[cmd]:
+            if flag not in used and flag.startswith(prefix):
+                yield Completion(flag, start_position=-len(prefix))
+
+
+def _console_help() -> None:
+    t = Table(show_header=True, box=None, padding=(0, 2))
+    t.add_column("Command", style="cyan", min_width=38, no_wrap=True)
+    t.add_column("Description")
+    for cmd, desc in [
+        ("isolate",                            "Isolate endpoint from network"),
+        ("unisolate",                          "Release network isolation"),
+        ("processes",                          "List running processes"),
+        ("kill-process --pid N",               "Kill process by PID"),
+        ("kill-process --entity-id ID",        "Kill process by entity ID"),
+        ("suspend-process --pid N",            "Suspend process by PID"),
+        ("get-file --path PATH [--output-dir DIR]",    "Retrieve a file (zip, password: elastic)"),
+        ("execute --command CMD [--timeout N]",        "Execute a shell command"),
+        ("upload --file PATH [--overwrite]",           "Upload a file to endpoint"),
+        ("scan --path PATH",                           "Scan a file or directory"),
+        ("memory-dump [--pid N | --entity-id ID]",     "Memory dump (Windows); default: kernel"),
+        ("  [--output-dir DIR]",               ""),
+        ("status ACTION_ID",                   "Check status of a response action"),
+        ("actions",                            "List recent actions for this endpoint"),
+        ("metadata",                           "Show endpoint metadata"),
+        ("shell",                              "Interactive execute shell (Ctrl+D to return)"),
+        ("comment [TEXT]",                     "Show or update session comment / ticket ref"),
+        ("help",                               "Show this help"),
+        ("exit / quit",                        "Exit the console"),
+    ]:
+        t.add_row(cmd, desc)
+    out.print(t)
+
+
+@app.command()
+def console(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID to target for this session")],
+    comment: Annotated[Optional[str], typer.Option(
+        help="Ticket / case reference attached to every API call (e.g. INC-1234)"
+    )] = None,
+):
+    """Interactive console targeting a single endpoint.
+
+    Every response action in this session runs against the same endpoint.
+    Set --comment to a ticket number (e.g. INC-1234) so every API call is
+    stamped for traceability. The comment can be updated mid-session with the
+    'comment' command.
+
+    Tab-completion is available for all commands and their options.
+    """
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.history import InMemoryHistory
+
+    client = _client()
+
+    # Resolve hostname for a nicer prompt
+    short_id = endpoint_id[:8]
+    hostname = short_id
+    try:
+        meta     = client.get_endpoint_metadata(endpoint_id)
+        hostname = meta.get("metadata", {}).get("host", {}).get("hostname") or short_id
+    except EDRError:
+        pass
+
+    session_comment: Optional[str] = comment
+
+    prompt_session: PromptSession = PromptSession(
+        history=InMemoryHistory(),
+        completer=_ConsoleCompleter(),
+        complete_while_typing=True,
+    )
+
+    out.print(f"\n[bold]EDR Console[/bold]  endpoint=[cyan]{endpoint_id}[/cyan]  host=[bold]{hostname}[/bold]")
+    if session_comment:
+        out.print(f"[dim]Comment: {session_comment}[/dim]")
+    else:
+        out.print("[dim yellow]Tip: pass --comment INC-1234 or run 'comment INC-1234' to stamp all actions.[/dim yellow]")
+    out.print("[dim]Tab-complete available. Type 'help' for commands, Ctrl+D or 'exit' to quit.[/dim]\n")
+
+    prompt_str    = f"[{hostname}]> "
+    interrupt_cnt = 0
+
+    while True:
+        try:
+            line = prompt_session.prompt(prompt_str)
+            interrupt_cnt = 0
+        except EOFError:
+            print()
+            break
+        except KeyboardInterrupt:
+            interrupt_cnt += 1
+            if interrupt_cnt >= 2:
+                print()
+                break
+            print("(Ctrl+C again or Ctrl+D to exit)")
+            continue
+
+        line = line.strip()
+        if not line:
+            continue
+
+        try:
+            parts = shlex.split(line)
+        except ValueError as exc:
+            err.print(f"[red]Parse error:[/red] {exc}")
+            continue
+
+        cmd  = parts[0].lower()
+        args = parts[1:]
+
+        # ── session control ───────────────────────────────────────────────────
+        if cmd in ("exit", "quit"):
+            break
+
+        elif cmd == "help":
+            _console_help()
+
+        elif cmd == "comment":
+            if args:
+                session_comment = " ".join(args)
+                out.print(f"[green]Session comment:[/green] {session_comment}")
+            else:
+                out.print(f"Comment: {session_comment or '[dim]not set[/dim]'}")
+
+        # ── read-only ─────────────────────────────────────────────────────────
+        elif cmd == "metadata":
+            try:
+                _print_metadata(client.get_endpoint_metadata(endpoint_id))
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "actions":
+            try:
+                result = client.list_actions(endpoint_ids=[endpoint_id])
+                items  = result.get("data", [])
+                total  = result.get("total", len(items))
+                t = Table(title=f"Recent actions ({total} total)")
+                t.add_column("ID", style="cyan")
+                t.add_column("Command")
+                t.add_column("Status")
+                t.add_column("By")
+                t.add_column("Started", no_wrap=True)
+                for item in items:
+                    s     = item.get("status", "pending")
+                    color = "green" if s == "successful" else ("red" if s == "failed" else "yellow")
+                    t.add_row(
+                        item.get("id", "")[:36],
+                        item.get("command", ""),
+                        f"[{color}]{s}[/{color}]",
+                        item.get("createdBy", ""),
+                        (item.get("startedAt") or "")[:19],
+                    )
+                out.print(t)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "status":
+            if not args:
+                err.print("[red]Error:[/red] provide an action ID")
+                continue
+            try:
+                _print_action(client.get_action(args[0]), False)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        # ── isolation ─────────────────────────────────────────────────────────
+        elif cmd in ("isolate", "unisolate"):
+            try:
+                result    = client.submit_action(cmd, [endpoint_id], comment=session_comment)
+                action_id = result["data"]["id"]
+                with out.status(f"Waiting..."):
+                    result = client.wait_for_action(action_id)
+                _print_action(result, False)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        # ── processes ─────────────────────────────────────────────────────────
+        elif cmd == "processes":
+            try:
+                result    = client.submit_action("running_procs", [endpoint_id], comment=session_comment)
+                action_id = result["data"]["id"]
+                with out.status("Retrieving process list..."):
+                    result = client.wait_for_action(action_id)
+                _print_processes(result, endpoint_id, False)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd in ("kill-process", "suspend-process"):
+            pid, entity_id = _parse_pid_entity(args)
+            if pid is None and entity_id is None:
+                err.print("[red]Error:[/red] provide --pid N or --entity-id ID")
+                continue
+            params: dict = {}
+            if pid       is not None: params["pid"]       = pid
+            if entity_id is not None: params["entity_id"] = entity_id
+            action = "kill_process" if cmd == "kill-process" else "suspend_process"
+            try:
+                result    = client.submit_action(action, [endpoint_id], parameters=params, comment=session_comment)
+                action_id = result["data"]["id"]
+                with out.status("Waiting..."):
+                    result = client.wait_for_action(action_id)
+                _print_action(result, False)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        # ── file operations ───────────────────────────────────────────────────
+        elif cmd == "get-file":
+            path       = _get_opt(args, "--path")
+            output_dir = _get_opt(args, "--output-dir") or "."
+            if not path:
+                err.print("[red]Error:[/red] provide --path PATH")
+                continue
+            try:
+                result    = client.submit_action("get_file", [endpoint_id], parameters={"path": path}, comment=session_comment)
+                action_id = result["data"]["id"]
+                with out.status(f"Retrieving {path} ..."):
+                    result = client.wait_for_action(action_id, wait_for_outputs=True)
+                _save_file_output(client, result, action_id, endpoint_id, output_dir)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "execute":
+            command    = _get_opt(args, "--command")
+            timeout    = int(_get_opt(args, "--timeout") or "60")
+            output_dir = _get_opt(args, "--output-dir") or "."
+            if not command:
+                err.print("[red]Error:[/red] provide --command CMD")
+                continue
+            try:
+                result    = client.submit_action(
+                    "execute", [endpoint_id],
+                    parameters={"command": command, "timeout": timeout},
+                    comment=session_comment,
+                )
+                action_id = result["data"]["id"]
+                with out.status("Executing..."):
+                    result = client.wait_for_action(action_id, timeout=timeout + 30)
+                data   = result.get("data", {})
+                ep_out = data.get("outputs", {}).get(endpoint_id, {})
+                otype  = ep_out.get("type")
+                if otype == "json":
+                    content = ep_out.get("content", {})
+                    if stdout := content.get("stdout", ""):
+                        out.print(f"[bold]stdout:[/bold]\n{stdout}")
+                    if stderr_txt := content.get("stderr", ""):
+                        out.print(f"[bold yellow]stderr:[/bold yellow]\n{stderr_txt}")
+                    rc = content.get("return_code", content.get("exit_code"))
+                    if rc is not None:
+                        out.print(f"[bold]return code:[/bold] {rc}")
+                else:
+                    _save_file_output(client, result, action_id, endpoint_id, output_dir)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "upload":
+            file_path = _get_opt(args, "--file")
+            overwrite = "--overwrite" in args
+            if not file_path:
+                err.print("[red]Error:[/red] provide --file PATH")
+                continue
+            try:
+                with out.status(f"Uploading {file_path} ..."):
+                    result = client.upload_file([endpoint_id], file_path, overwrite=overwrite, comment=session_comment)
+                _print_action(result, False)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "scan":
+            path = _get_opt(args, "--path")
+            if not path:
+                err.print("[red]Error:[/red] provide --path PATH")
+                continue
+            try:
+                result    = client.submit_action("scan", [endpoint_id], parameters={"path": path}, comment=session_comment)
+                action_id = result["data"]["id"]
+                with out.status(f"Scanning {path} ..."):
+                    result = client.wait_for_action(action_id)
+                _print_action(result, False)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        # ── memory dump ───────────────────────────────────────────────────────
+        elif cmd == "memory-dump":
+            pid, entity_id = _parse_pid_entity(args)
+            output_dir     = _get_opt(args, "--output-dir") or "."
+            if pid is not None:
+                mdparams     = {"type": "process", "pid": pid}
+                required_cap = "memdump_process"
+            elif entity_id is not None:
+                mdparams     = {"type": "process", "entity_id": entity_id}
+                required_cap = "memdump_process"
+            else:
+                mdparams     = {"type": "kernel"}
+                required_cap = "memdump_kernel"
+            try:
+                with out.status("Checking endpoint capabilities..."):
+                    _check_capability(client, endpoint_id, required_cap)
+                result    = client.submit_action("memory_dump", [endpoint_id], parameters=mdparams, comment=session_comment)
+                action_id = result["data"]["id"]
+                with out.status("Capturing memory dump (this may take several minutes)..."):
+                    result = client.wait_for_action(action_id, timeout=600, wait_for_outputs=True)
+                data      = result.get("data", {})
+                ep_out    = data.get("outputs", {}).get(endpoint_id, {})
+                content   = ep_out.get("content", {})
+                dump_path = content.get("dump_file_path") or content.get("path")
+                if dump_path:
+                    out.print(f"[green]Dump written on endpoint at:[/green] {dump_path}")
+                    out.print(f"Retrieve with: [bold]get-file --path \"{dump_path}\" --output-dir {output_dir}[/bold]")
+                else:
+                    _save_file_output(client, result, action_id, endpoint_id, output_dir)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        # ── shell ─────────────────────────────────────────────────────────────
+        elif cmd == "shell":
+            from prompt_toolkit import PromptSession
+            from prompt_toolkit.history import InMemoryHistory
+
+            shell_session: PromptSession = PromptSession(history=InMemoryHistory())
+            shell_prompt = f"[{hostname}/shell]$ "
+            out.print("[dim]Entering shell — Ctrl+D or 'exit' to return to console.[/dim]")
+            shell_int = 0
+
+            while True:
+                try:
+                    shell_cmd = shell_session.prompt(shell_prompt)
+                    shell_int = 0
+                except EOFError:
+                    print()
+                    break
+                except KeyboardInterrupt:
+                    shell_int += 1
+                    if shell_int >= 2:
+                        print()
+                        break
+                    print("(Ctrl+C again or Ctrl+D to exit shell)")
+                    continue
+
+                shell_cmd = shell_cmd.strip()
+                if not shell_cmd:
+                    continue
+                if shell_cmd in ("exit", "quit"):
+                    break
+
+                try:
+                    with _Spinner("submitting"):
+                        result = client.submit_action(
+                            "execute", [endpoint_id],
+                            parameters={"command": shell_cmd, "timeout": 60},
+                            comment=session_comment,
+                        )
+                    action_id = result["data"]["id"]
+                    with _Spinner("waiting"):
+                        result = client.wait_for_action(action_id, timeout=90)
+
+                    data   = result.get("data", {})
+                    ep_out = data.get("outputs", {}).get(endpoint_id, {})
+                    otype  = ep_out.get("type")
+                    rc: Optional[int] = None
+
+                    if otype == "file":
+                        content = ep_out.get("content", {})
+                        file_id = content.get("file_id") or f"{action_id}.{endpoint_id}"
+                        with _Spinner("downloading"):
+                            raw = client.download_file(action_id, file_id)
+                        stdout_text, stderr_text, rc = _parse_zip_output(raw)
+                        _emit(stdout_text, sys.stdout)
+                        _emit(stderr_text, sys.stderr)
+                    elif otype == "json":
+                        content = ep_out.get("content", {})
+                        _emit(content.get("stdout", ""), sys.stdout)
+                        _emit(content.get("stderr", ""), sys.stderr)
+                        rc = content.get("return_code", content.get("exit_code"))
+                    else:
+                        sys.stderr.write(f"[no output — action status: {data.get('status')}]\n")
+                        sys.stderr.flush()
+
+                    if rc is not None and rc != 0:
+                        sys.stderr.write(f"\033[2m[exit {rc}]\033[0m\n")
+                        sys.stderr.flush()
+
+                except EDRError as exc:
+                    sys.stderr.write(f"\033[31mError:\033[0m {exc}\n")
+                    sys.stderr.flush()
+                except KeyboardInterrupt:
+                    sys.stderr.write("\n[interrupted]\n")
+                    sys.stderr.flush()
+
+            out.print("[dim]Shell ended — back in console.[/dim]")
+
+        else:
+            err.print(f"[yellow]Unknown command:[/yellow] {cmd!r}  (type 'help' for available commands)")
+
+    out.print("\n[dim]Console session ended.[/dim]")
 
 
 if __name__ == "__main__":
