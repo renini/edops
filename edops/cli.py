@@ -758,8 +758,6 @@ def _print_osquery_results(result: dict, as_json: bool, action_id: str = "") -> 
 
     if not rows:
         out.print("[yellow]No results returned — the query may have failed or returned no rows.[/yellow]")
-        if action_id:
-            out.print(f"[dim]Action ID: {action_id}[/dim]")
         return
 
     # Collect column names from all rows, preserving first-seen order
@@ -801,9 +799,15 @@ def osquery_run_cmd(
         action_id = result.get("data", {}).get("action_id") or result.get("data", {}).get("id", "")
 
         if no_wait:
-            out.print(f"[bold cyan]Action ID:[/bold cyan] {action_id}")
+            queries_nowait = result.get("data", {}).get("queries", [])
+            query_action_id_nowait = queries_nowait[0].get("action_id") if queries_nowait else ""
             if as_json:
                 typer.echo(json.dumps(result, indent=2))
+            else:
+                out.print(f"[bold cyan]Action ID:[/bold cyan]       {action_id}")
+                if query_action_id_nowait:
+                    out.print(f"[cyan]Query Action ID:[/cyan]  {query_action_id_nowait}")
+                out.print(f"[dim]Fetch results later: edr osquery results {action_id} {query_action_id_nowait}[/dim]")
             return
 
         with out.status(f"Waiting for osquery results (timeout: {timeout}s)..."):
@@ -831,6 +835,8 @@ def osquery_run_cmd(
         else:
             rows_result = client.osquery_results(action_id, query_action_id=query_action_id)
         _print_osquery_results(rows_result, as_json=False, action_id=action_id)
+        out.print(f"[bold cyan]Action ID:[/bold cyan]       {action_id}")
+        out.print(f"[cyan]Query Action ID:[/cyan]  {query_action_id}")
 
     except EDRError as exc:
         _handle(exc)
