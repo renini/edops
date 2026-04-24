@@ -10,7 +10,7 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 
 _FIELDS = {
     "url", "api_key", "username", "password",
-    "verify_ssl", "ca_cert", "space_id",
+    "verify_ssl", "ca_cert", "space_id", "require_comment",
 }
 
 
@@ -23,6 +23,7 @@ class Config:
     verify_ssl: bool = True
     ca_cert: str = ""
     space_id: str = "default"
+    require_comment: bool = True
 
 
 def load_config() -> Config:
@@ -47,6 +48,7 @@ def load_config() -> Config:
         ),
         ca_cert=os.environ.get("ELASTIC_EDR_CA_CERT") or file_cfg.ca_cert,
         space_id=os.environ.get("ELASTIC_EDR_SPACE_ID") or file_cfg.space_id,
+        require_comment=file_cfg.require_comment,
     )
 
 

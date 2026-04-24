@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import itertools
 import json
+import re
 import shlex
 import sys
 import threading
@@ -85,6 +86,18 @@ def _handle(exc: EDRError) -> None:
     raise typer.Exit(1)
 
 
+def _require_comment(comment: Optional[str]) -> None:
+    """Abort when require_comment is enabled in config and no comment was supplied."""
+    if load_config().require_comment and not comment:
+        err.print(
+            "[red]Error:[/red] a comment is required by your configuration.\n"
+            "[dim]Pass [bold]--comment INC-1234[/bold] with a ticket or case reference, "
+            "or disable the requirement with: "
+            "[bold]edr config set --no-require-comment[/bold][/dim]"
+        )
+        raise typer.Exit(1)
+
+
 # ── config ─────────────────────────────────────────────────────────────────────
 
 
@@ -97,6 +110,7 @@ def config_set(
     space_id: Annotated[Optional[str], typer.Option(help="Kibana space ID")] = None,
     ca_cert: Annotated[Optional[str], typer.Option(help="Path to CA certificate bundle")] = None,
     no_verify_ssl: Annotated[bool, typer.Option("--no-verify-ssl", help="Disable TLS verification")] = False,
+    require_comment: Annotated[Optional[bool], typer.Option("--require-comment/--no-require-comment", help="Require a comment/ticket reference on every action")] = None,
 ):
     """Set connection configuration (stored in ~/.config/elastic-edr/config.json)."""
     cfg = load_config()
@@ -114,6 +128,8 @@ def config_set(
         cfg.ca_cert = ca_cert
     if no_verify_ssl:
         cfg.verify_ssl = False
+    if require_comment is not None:
+        cfg.require_comment = require_comment
     save_config(cfg)
     out.print("[green]Configuration saved.[/green]")
 
@@ -136,6 +152,7 @@ def config_show():
     t.add_row("space_id", cfg.space_id)
     t.add_row("verify_ssl", str(cfg.verify_ssl))
     t.add_row("ca_cert", cfg.ca_cert or "[dim]not set[/dim]")
+    t.add_row("require_comment", "[green]yes[/green]" if cfg.require_comment else "[yellow]no[/yellow]")
     out.print(t)
 
 
@@ -150,6 +167,7 @@ def isolate(
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Isolate a host from the network."""
+    _require_comment(comment)
     client = _client()
     try:
         result = client.submit_action("isolate", [endpoint_id], comment=comment)
@@ -169,6 +187,7 @@ def unisolate(
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Release a host from network isolation."""
+    _require_comment(comment)
     client = _client()
     try:
         result = client.submit_action("unisolate", [endpoint_id], comment=comment)
@@ -239,6 +258,7 @@ def kill_process(
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Terminate a process on an endpoint."""
+    _require_comment(comment)
     if pid is None and entity_id is None:
         err.print("[red]Error:[/red] Provide --pid or --entity-id")
         raise typer.Exit(1)
@@ -268,6 +288,7 @@ def suspend_process(
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Suspend a process on an endpoint."""
+    _require_comment(comment)
     if pid is None and entity_id is None:
         err.print("[red]Error:[/red] Provide --pid or --entity-id")
         raise typer.Exit(1)
@@ -299,6 +320,7 @@ def get_file(
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Retrieve a file from an endpoint (saved as password-protected zip, password: elastic)."""
+    _require_comment(comment)
     client = _client()
     try:
         result = client.submit_action("get_file", [endpoint_id], parameters={"path": path}, comment=comment)
@@ -310,7 +332,7 @@ def get_file(
             typer.echo(json.dumps(result, indent=2))
             return
 
-        _save_file_output(client, result, action_id, endpoint_id, output_dir)
+        _save_file_output(client, result, action_id, endpoint_id, output_dir, comment=comment)
     except EDRError as exc:
         _handle(exc)
 
@@ -326,6 +348,7 @@ def execute(
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Execute a shell command on an endpoint."""
+    _require_comment(comment)
     client = _client()
     try:
         params = {"command": command, "timeout": timeout}
@@ -371,6 +394,7 @@ def upload(
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Upload a file to an endpoint."""
+    _require_comment(comment)
     client = _client()
     try:
         with out.status(f"Uploading {file} ..."):
@@ -389,6 +413,7 @@ def scan(
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Scan a file or directory on an endpoint."""
+    _require_comment(comment)
     client = _client()
     try:
         result = client.submit_action("scan", [endpoint_id], parameters={"path": path}, comment=comment)
@@ -434,6 +459,7 @@ def memory_dump(
     else:
         params = {"type": "kernel"}
 
+    _require_comment(comment)
     client = _client()
     required_cap = "memdump_process" if params["type"] == "process" else "memdump_kernel"
     try:
@@ -535,6 +561,7 @@ def actions(
         t.add_column("Command")
         t.add_column("Status")
         t.add_column("By")
+        t.add_column("Comment", style="dim")
         t.add_column("Agents")
         t.add_column("Started", no_wrap=True)
         for item in items:
@@ -545,6 +572,7 @@ def actions(
                 item.get("command", ""),
                 f"[{color}]{s}[/{color}]",
                 item.get("createdBy", ""),
+                item.get("comment", ""),
                 ", ".join(item.get("agents", []))[:40],
                 (item.get("startedAt") or "")[:19],
             )
@@ -762,12 +790,21 @@ def _print_metadata(data: dict) -> None:
 # ── shared file-download helper ────────────────────────────────────────────────
 
 
+def _sanitize_prefix(text: str) -> str:
+    """Return a filename-safe prefix from *text* (e.g. a ticket reference)."""
+    s = re.sub(r'\s+', '_', text.strip())
+    s = re.sub(r'[^\w\-]', '_', s)
+    s = re.sub(r'_+', '_', s)
+    return s.strip('_')[:50]
+
+
 def _save_file_output(
     client: KibanaClient,
     result: dict,
     action_id: str,
     endpoint_id: str,
     output_dir: str,
+    comment: Optional[str] = None,
 ) -> None:
     data = result.get("data", {})
     outputs = data.get("outputs", {})
@@ -802,6 +839,11 @@ def _save_file_output(
             f"Run [bold]edr status {action_id} --json[/bold] to inspect the raw output."
         )
         return
+
+    if comment:
+        prefix = _sanitize_prefix(comment)
+        if prefix:
+            file_name = f"{prefix}_{file_name}"
 
     out_path = Path(output_dir).resolve() / file_name
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -900,9 +942,10 @@ def _emit(text: str, dest: "io.TextIOBase" = sys.stdout) -> None:
 @app.command()
 def shell(
     endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    comment: Annotated[Optional[str], typer.Option(help="Ticket / case reference attached to every execute action")] = None,
     timeout: Annotated[int, typer.Option(help="Per-command timeout in seconds (max 600)")] = 60,
 ):
-    """Interactive command shell on an endpoint via EDR execute actions.
+    """Semi-interactive command shell (wrapped execute actions) targetting a single endpoint.
 
     Each command is dispatched as an execute response action. stdout/stderr are
     extracted from the returned password-protected zip (password: elastic) and
@@ -910,6 +953,7 @@ def shell(
 
     Exit with Ctrl+D, type 'exit' / 'quit', or press Ctrl+C twice.
     """
+    _require_comment(comment)
     from prompt_toolkit import PromptSession
     from prompt_toolkit.history import InMemoryHistory
 
@@ -947,7 +991,7 @@ def shell(
         try:
             params: dict = {"command": cmd, "timeout": timeout}
             with _Spinner("submitting"):
-                result = client.submit_action("execute", [endpoint_id], parameters=params)
+                result = client.submit_action("execute", [endpoint_id], parameters=params, comment=comment)
             action_id = result["data"]["id"]
 
             with _Spinner("waiting"):
@@ -1114,6 +1158,7 @@ def console(
 
     Tab-completion is available for all commands and their options.
     """
+    _require_comment(comment)
     from prompt_toolkit import PromptSession
     from prompt_toolkit.history import InMemoryHistory
 
@@ -1205,6 +1250,7 @@ def console(
                 t.add_column("Command")
                 t.add_column("Status")
                 t.add_column("By")
+                t.add_column("Comment", style="dim")
                 t.add_column("Started", no_wrap=True)
                 for item in items:
                     s     = item.get("status", "pending")
@@ -1214,6 +1260,7 @@ def console(
                         item.get("command", ""),
                         f"[{color}]{s}[/{color}]",
                         item.get("createdBy", ""),
+                        item.get("comment", ""),
                         (item.get("startedAt") or "")[:19],
                     )
                 out.print(t)
@@ -1281,7 +1328,7 @@ def console(
                 action_id = result["data"]["id"]
                 with out.status(f"Retrieving {path} ..."):
                     result = client.wait_for_action(action_id, wait_for_outputs=True)
-                _save_file_output(client, result, action_id, endpoint_id, output_dir)
+                _save_file_output(client, result, action_id, endpoint_id, output_dir, comment=session_comment)
             except EDRError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
