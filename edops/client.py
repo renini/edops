@@ -15,7 +15,7 @@ class EDRError(Exception):
 
 
 class KibanaClient:
-    def __init__(self, cfg: Config) -> None:
+    def __init__(self, cfg: Config, verbose: bool = False) -> None:
         if not cfg.url:
             raise EDRError("Kibana URL not configured. Run: edr config set --url <url>")
         if not cfg.api_key and not (cfg.username and cfg.password):
@@ -23,8 +23,9 @@ class KibanaClient:
                 "No credentials configured. Run: edr config set --api-key <key>"
             )
 
-        self._base = cfg.url.rstrip("/")
-        self._space = cfg.space_id
+        self._base    = cfg.url.rstrip("/")
+        self._space   = cfg.space_id
+        self._verbose = verbose
 
         headers: dict[str, str] = {"kbn-xsrf": "true"}
         auth: Any = None
@@ -52,6 +53,12 @@ class KibanaClient:
 
     def _req(self, method: str, api: str, **kw: Any) -> dict:
         url = self._base + self._path(api)
+        if self._verbose:
+            print(f"  → {method} {url}")
+            if "params" in kw:
+                print(f"    params: {kw['params']}")
+            if "json" in kw:
+                print(f"    body:   {json.dumps(kw['json'])}")
         try:
             resp = self._http.request(method, url, **kw)
         except httpx.ConnectError as exc:
@@ -59,6 +66,12 @@ class KibanaClient:
         except httpx.TimeoutException as exc:
             raise EDRError(f"Request timed out: {exc}") from exc
 
+        if self._verbose:
+            try:
+                body_preview = json.dumps(resp.json(), indent=2)
+            except Exception:
+                body_preview = resp.text
+            print(f"  ← {resp.status_code}  {body_preview}")
         if not resp.is_success:
             try:
                 body = resp.json()
@@ -105,6 +118,8 @@ class KibanaClient:
             data["comment"] = comment
 
         url = self._base + self._path("/api/endpoint/action/upload")
+        if self._verbose:
+            print(f"  → POST {url}  (multipart, file={p.name})")
         with p.open("rb") as fh:
             try:
                 resp = self._http.post(url, data=data, files={"file": (p.name, fh)})
@@ -168,11 +183,120 @@ class KibanaClient:
             params["commands"] = commands
         return self._req("GET", "/api/endpoint/action", params=params)
 
+    # ── osquery ───────────────────────────────────────────────────────────────
+
+    def osquery_run(
+        self,
+        agent_ids: list[str],
+        query: Optional[str] = None,
+        saved_query_id: Optional[str] = None,
+        pack_id: Optional[str] = None,
+    ) -> dict:
+        body: dict[str, Any] = {"agent_ids": agent_ids}
+        if query:
+            body["query"] = query
+        if saved_query_id:
+            body["saved_query_id"] = saved_query_id
+        if pack_id:
+            body["pack_id"] = pack_id
+        return self._req("POST", "/api/osquery/live_queries", json=body)
+
+    def osquery_get(self, action_id: str) -> dict:
+        return self._req("GET", f"/api/osquery/live_queries/{action_id}")
+
+    def osquery_results(
+        self,
+        action_id: str,
+        query_action_id: Optional[str] = None,
+        page: int = 0,
+        page_size: int = 100,
+    ) -> dict:
+        path = f"/api/osquery/live_queries/{action_id}/results"
+        if query_action_id:
+            path = f"{path}/{query_action_id}"
+        return self._req("GET", path, params={"activePage": page, "pageSize": page_size})
+
+    def wait_for_osquery_results(
+        self,
+        action_id: str,
+        query_action_id: str,
+        expected_docs: int,
+        timeout: int = 30,
+        poll_interval: int = 2,
+    ) -> dict:
+        """Poll the results endpoint until ES has indexed the expected documents."""
+        deadline = time.monotonic() + timeout
+        while True:
+            result = self.osquery_results(action_id, query_action_id=query_action_id)
+            hits = result.get("data", {}).get("rawResponse", {}).get("hits", {})
+            total = hits.get("total", 0)
+            if isinstance(total, dict):
+                total = total.get("value", 0)
+            if total >= expected_docs:
+                return result
+            if time.monotonic() >= deadline:
+                return result
+            time.sleep(poll_interval)
+
+    def osquery_saved_queries(self, page: int = 1, page_size: int = 20) -> dict:
+        return self._req(
+            "GET",
+            "/api/osquery/saved_queries",
+            params={"page": page, "pageSize": page_size},
+        )
+
+    def wait_for_osquery(
+        self,
+        action_id: str,
+        timeout: int = 60,
+        poll_interval: int = 2,
+    ) -> dict:
+        """Poll until all targeted agents have responded or timeout is reached."""
+        deadline = time.monotonic() + timeout
+        while True:
+            result  = self.osquery_get(action_id)
+            data    = result.get("data", {})
+            queries = data.get("queries", [])
+            # Kibana 9.x: done when no query has pending > 0
+            if queries and all(q.get("pending", 0) == 0 for q in queries):
+                return result
+            # Legacy fallback fields
+            status = data.get("status", "")
+            if status in ("completed", "done", "finished"):
+                return result
+            agent_count = data.get("agents_count", 0)
+            responses   = data.get("responses", [])
+            if agent_count and len(responses) >= agent_count:
+                return result
+            if time.monotonic() >= deadline:
+                return result
+            time.sleep(poll_interval)
+
+    def search_alerts(
+        self,
+        endpoint_id: str,
+        page: int = 1,
+        page_size: int = 20,
+        status: Optional[str] = None,
+    ) -> dict:
+        filters: list[Any] = [{"term": {"agent.id": endpoint_id}}]
+        if status:
+            filters.append({"term": {"kibana.alert.workflow_status": status}})
+        body: dict[str, Any] = {
+            "query": {"bool": {"filter": filters}},
+            "from": (page - 1) * page_size,
+            "size": page_size,
+            "sort": [{"@timestamp": {"order": "desc"}}],
+        }
+        return self._req("POST", "/api/detection_engine/signals/search", json=body)
+
     def download_file(self, action_id: str, file_id: str) -> bytes:
         """Download a file result (zip, password: 'elastic')."""
         url = self._base + self._path(
             f"/api/endpoint/action/{action_id}/file/{file_id}/download"
         )
+        if self._verbose:
+            print(f"  → GET {url}")
         try:
             resp = self._http.get(url, timeout=120.0)
         except httpx.TimeoutException as exc:
