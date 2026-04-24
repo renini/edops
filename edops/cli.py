@@ -23,7 +23,7 @@ from .config import Config, load_config, save_config
 
 app = typer.Typer(
     name="edr",
-    help="Elastic Security / Defend EDR response actions CLI (Elastic 9.x)",
+    help="Elastic Endpoint Security / Defend EDR response actions CLI (Elastic 9.x)",
     no_args_is_help=True,
     rich_markup_mode="rich",
 )
@@ -33,12 +33,25 @@ app.add_typer(config_app, name="config")
 out = Console()
 err = Console(stderr=True)
 
+_verbose: bool = False
+
 # ── helpers ────────────────────────────────────────────────────────────────────
+
+
+@app.callback()
+def _global_options(
+    verbose: Annotated[
+        bool,
+        typer.Option("--verbose", "-v", help="Print each HTTP request/response to stderr."),
+    ] = False,
+) -> None:
+    global _verbose
+    _verbose = verbose
 
 
 def _client() -> KibanaClient:
     try:
-        return KibanaClient(load_config())
+        return KibanaClient(load_config(), verbose=_verbose)
     except EDRError as exc:
         err.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
@@ -448,6 +461,7 @@ def memory_dump(
     endpoint first; when complete the output contains the remote path — use
     'edr get-file' to retrieve it.
     """
+    _require_comment(comment)
     if pid is not None and entity_id is not None:
         err.print("[red]Error:[/red] Provide --pid or --entity-id, not both")
         raise typer.Exit(1)
@@ -459,7 +473,6 @@ def memory_dump(
     else:
         params = {"type": "kernel"}
 
-    _require_comment(comment)
     client = _client()
     required_cap = "memdump_process" if params["type"] == "process" else "memdump_kernel"
     try:
@@ -575,6 +588,301 @@ def actions(
                 item.get("comment", ""),
                 ", ".join(item.get("agents", []))[:40],
                 (item.get("startedAt") or "")[:19],
+            )
+        out.print(t)
+    except EDRError as exc:
+        _handle(exc)
+
+
+_SEVERITY_COLORS = {"critical": "red", "high": "bright_red", "medium": "yellow", "low": "cyan"}
+_STATUS_COLORS   = {"open": "red", "acknowledged": "yellow", "closed": "green"}
+
+
+def _af(src: dict, *path: str) -> str:
+    """Read a field from an alert _source trying nested-dict access first,
+    then falling back to a flat dot-notation key (ES stores both formats)."""
+    cur: object = src
+    for key in path:
+        if not isinstance(cur, dict):
+            cur = None
+            break
+        cur = cur.get(key)
+    if cur is not None and not isinstance(cur, (dict, list)):
+        return str(cur)
+    val = src.get(".".join(path))
+    return str(val) if val is not None and not isinstance(val, (dict, list)) else ""
+
+
+def _print_alerts(result: dict, title: str, as_json: bool, base_url: str = "") -> None:
+    if as_json:
+        typer.echo(json.dumps(result, indent=2))
+        return
+    hits_obj  = result.get("hits", {})
+    total_raw = hits_obj.get("total", 0)
+    total     = total_raw.get("value", 0) if isinstance(total_raw, dict) else total_raw
+    hits      = hits_obj.get("hits", [])
+    if not hits:
+        out.print("[yellow]No alerts found.[/yellow]")
+        return
+    t = Table(title=f"{title}  (total: {total})")
+    t.add_column("Time", no_wrap=True)
+    t.add_column("Severity", no_wrap=True)
+    t.add_column("Rule", max_width=40)
+    t.add_column("Status", no_wrap=True)
+    t.add_column("Indicator", max_width=35)
+    t.add_column("Alert ID", style="dim", no_wrap=True)
+    for hit in hits:
+        src      = hit.get("_source", {})
+        alert_id = hit.get("_id", "")
+
+        ts       = (_af(src, "@timestamp"))[:19].replace("T", " ")
+        severity = (
+            _af(src, "kibana", "alert", "severity")
+            or _af(src, "kibana.alert.severity")
+            or _af(src, "signal", "rule", "severity")
+        )
+        rule = (
+            _af(src, "kibana", "alert", "rule", "name")
+            or _af(src, "kibana.alert.rule.name")
+            or _af(src, "signal", "rule", "name")
+        )
+        status = (
+            _af(src, "kibana", "alert", "workflow_status")
+            or _af(src, "kibana.alert.workflow_status")
+            or _af(src, "signal", "status")
+            or "open"
+        )
+
+        # Build a compact indicator from whichever artefact is present
+        proc  = _af(src, "process", "name") or _af(src, "process.name")
+        fname = _af(src, "file", "name")    or _af(src, "file.name")
+        src_ip = _af(src, "source", "ip")  or _af(src, "source.ip")
+        dst_ip = _af(src, "destination", "ip") or _af(src, "destination.ip")
+
+        parts: list[str] = []
+        if proc:
+            parts.append(f"proc:{proc}")
+        if fname:
+            parts.append(f"file:{fname}")
+        if src_ip or dst_ip:
+            parts.append(f"{src_ip or '?'}->{dst_ip or '?'}")
+        indicator = "  ".join(parts)
+
+        sc  = _SEVERITY_COLORS.get(severity.lower() if severity else "", "white")
+        stc = _STATUS_COLORS.get(status.lower() if status else "", "white")
+        t.add_row(
+            ts,
+            f"[{sc}]{severity}[/{sc}]",
+            rule,
+            f"[{stc}]{status}[/{stc}]",
+            indicator,
+            alert_id[:22],
+        )
+    out.print(t)
+    if base_url:
+        out.print(
+            f"[dim]Kibana: {base_url}/app/security/alerts  "
+            f"(search by Alert ID to open a specific alert)[/dim]"
+        )
+
+
+@app.command()
+def alerts(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    status: Annotated[Optional[str], typer.Option(help="Filter by status: open, acknowledged, closed")] = None,
+    page: Annotated[int, typer.Option(help="Page number")] = 1,
+    page_size: Annotated[int, typer.Option(help="Results per page")] = 20,
+    as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+):
+    """List security detection alerts for an endpoint."""
+    cfg    = load_config()
+    client = _client()
+    try:
+        result = client.search_alerts(endpoint_id, page=page, page_size=page_size, status=status)
+        _print_alerts(result, f"Alerts — {endpoint_id[:8]}...", as_json, base_url=cfg.url)
+    except EDRError as exc:
+        _handle(exc)
+
+
+# ── osquery ────────────────────────────────────────────────────────────────────
+
+osquery_app = typer.Typer(
+    help="Run osquery live queries on endpoints with the osquery integration.",
+    no_args_is_help=True,
+)
+app.add_typer(osquery_app, name="osquery")
+
+
+def _print_osquery_results(result: dict, as_json: bool, action_id: str = "") -> None:
+    if as_json:
+        typer.echo(json.dumps(result, indent=2))
+        return
+
+    data  = result.get("data", {})
+    rows: list[tuple[str, dict]] = []
+
+    # Format A: data.edges[].node (Kibana 8.x results endpoint)
+    for edge in data.get("edges", []):
+        node = edge.get("node", {})
+        src  = node.get("_source", node)
+        agent_label = (
+            src.get("agent", {}).get("name")
+            or src.get("agent", {}).get("id", "")[:8]
+            or src.get("agent.name", "")
+            or src.get("agent.id", "")[:8]
+        )
+        osq = src.get("osquery", {})
+        if osq:
+            rows.append((agent_label, osq))
+
+    # Format B: data.responses[].rows
+    if not rows:
+        for resp in data.get("responses", []):
+            label = resp.get("agent_name") or resp.get("agent_id", "")[:8]
+            for row in resp.get("rows", []):
+                rows.append((label, row))
+
+    # Format C: data.rawResponse.hits.hits[] (Kibana 9.x results endpoint)
+    if not rows:
+        for hit in data.get("rawResponse", {}).get("hits", {}).get("hits", []):
+            src = hit.get("_source", {})
+            agent_label = (
+                src.get("agent", {}).get("name")
+                or src.get("agent", {}).get("id", "")[:8]
+                or src.get("agent.name", "")
+                or src.get("agent.id", "")[:8]
+            )
+            osq = src.get("osquery", {})
+            if osq:
+                rows.append((agent_label, osq))
+
+    if not rows:
+        out.print("[yellow]No results returned — the query may have failed or returned no rows.[/yellow]")
+        if action_id:
+            out.print(f"[dim]Action ID: {action_id}[/dim]")
+        return
+
+    # Collect column names from all rows, preserving first-seen order
+    seen_cols: dict[str, None] = {}
+    for _, row in rows:
+        seen_cols.update(dict.fromkeys(row.keys()))
+    cols = list(seen_cols)
+
+    t = Table(title=f"osquery results  ({len(rows)} rows)")
+    t.add_column("agent", style="cyan", no_wrap=True)
+    for col in cols:
+        t.add_column(col)
+    for label, row in rows:
+        t.add_row(label, *[str(row.get(c, "")) for c in cols])
+    out.print(t)
+
+
+@osquery_app.command("run")
+def osquery_run_cmd(
+    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
+    query: Annotated[Optional[str], typer.Option(help="SQL query to execute")] = None,
+    saved_query_id: Annotated[Optional[str], typer.Option(help="Saved query ID")] = None,
+    pack_id: Annotated[Optional[str], typer.Option(help="Pack ID")] = None,
+    timeout: Annotated[int, typer.Option(help="Seconds to wait for results")] = 60,
+    no_wait: Annotated[bool, typer.Option("--no-wait", help="Return action ID without waiting")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+):
+    """Run an osquery live query on an endpoint and display the results.
+
+    Exactly one of --query, --saved-query-id, or --pack-id must be supplied.
+    """
+    if not any([query, saved_query_id, pack_id]):
+        err.print("[red]Error:[/red] provide --query SQL, --saved-query-id ID, or --pack-id ID")
+        raise typer.Exit(1)
+
+    client = _client()
+    try:
+        result    = client.osquery_run([endpoint_id], query=query, saved_query_id=saved_query_id, pack_id=pack_id)
+        action_id = result.get("data", {}).get("action_id") or result.get("data", {}).get("id", "")
+
+        if no_wait:
+            out.print(f"[bold cyan]Action ID:[/bold cyan] {action_id}")
+            if as_json:
+                typer.echo(json.dumps(result, indent=2))
+            return
+
+        with out.status(f"Waiting for osquery results (timeout: {timeout}s)..."):
+            result = client.wait_for_osquery(action_id, timeout=timeout)
+
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+
+        queries = result.get("data", {}).get("queries", [])
+
+        # Surface per-query errors (e.g. SQL syntax failures)
+        for q in queries:
+            if q.get("failed", 0):
+                err_msg = q.get("error_message") or q.get("error") or "unknown error"
+                err.print(f"[yellow]Warning:[/yellow] query failed on {q.get('failed')} agent(s): {err_msg}")
+
+        # The second path segment of the results endpoint is the inner queries[].action_id,
+        # which is what Kibana uses as the action_id filter in its ES query.
+        query_action_id = queries[0].get("action_id") if queries else action_id
+        expected_docs = sum(q.get("docs", 0) for q in queries)
+        if expected_docs > 0:
+            with out.status("Waiting for results to be indexed..."):
+                rows_result = client.wait_for_osquery_results(action_id, query_action_id=query_action_id, expected_docs=expected_docs)
+        else:
+            rows_result = client.osquery_results(action_id, query_action_id=query_action_id)
+        _print_osquery_results(rows_result, as_json=False, action_id=action_id)
+
+    except EDRError as exc:
+        _handle(exc)
+
+
+@osquery_app.command("results")
+def osquery_results_cmd(
+    action_id: Annotated[str, typer.Argument(help="Live query action ID")],
+    query_action_id: Annotated[str, typer.Argument(help="Inner query action ID (queries[0].action_id from the live query response)")],
+    page: Annotated[int, typer.Option(help="Page index (0-based)")] = 0,
+    page_size: Annotated[int, typer.Option(help="Max rows to fetch")] = 100,
+    as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+):
+    """Fetch and display results of a previously submitted osquery live query."""
+    client = _client()
+    try:
+        result = client.osquery_results(action_id, query_action_id=query_action_id, page=page, page_size=page_size)
+        _print_osquery_results(result, as_json)
+    except EDRError as exc:
+        _handle(exc)
+
+
+@osquery_app.command("saved-queries")
+def osquery_saved_cmd(
+    page: Annotated[int, typer.Option(help="Page number")] = 1,
+    page_size: Annotated[int, typer.Option(help="Results per page")] = 20,
+    as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+):
+    """List saved osquery queries."""
+    client = _client()
+    try:
+        result = client.osquery_saved_queries(page=page, page_size=page_size)
+        if as_json:
+            typer.echo(json.dumps(result, indent=2))
+            return
+        data  = result.get("data", [])
+        items = data if isinstance(data, list) else data.get("items", data.get("saved_queries", []))
+        total = result.get("total", len(items))
+        if not items:
+            out.print("[yellow]No saved queries found.[/yellow]")
+            return
+        t = Table(title=f"Saved osquery queries  (total: {total})")
+        t.add_column("ID", style="cyan")
+        t.add_column("Name")
+        t.add_column("Description", max_width=50)
+        t.add_column("Query", max_width=60, style="dim")
+        for item in items:
+            t.add_row(
+                item.get("id", ""),
+                item.get("name", item.get("id", "")),
+                item.get("description", ""),
+                item.get("query", ""),
             )
         out.print(t)
     except EDRError as exc:
@@ -1079,6 +1387,10 @@ class _ConsoleCompleter:
         "memory-dump":     ["--kernel", "--pid", "--entity-id", "--output-dir"],
         "status":          [],
         "actions":         [],
+        "alerts":          ["--status"],
+        "osquery":         ["--query", "--saved-query-id", "--pack-id", "--no-wait"],
+        "osquery-results": [],
+        "osquery-saved":   [],
         "metadata":        [],
         "shell":           [],
         "comment":         [],
@@ -1132,8 +1444,13 @@ def _console_help() -> None:
         ("  [--output-dir DIR]",               ""),
         ("status ACTION_ID",                   "Check status of a response action"),
         ("actions",                            "List recent actions for this endpoint"),
+        ("alerts [--status open|acknowledged|closed]", "List security detection alerts"),
+        ("osquery --query SQL",                        "Run osquery live query, wait for results"),
+        ("osquery --saved-query-id ID",                "Run a saved osquery query"),
+        ("osquery-results ACTION_ID",                  "Show results of a previous osquery run"),
+        ("osquery-saved",                              "List saved osquery queries"),
         ("metadata",                           "Show endpoint metadata"),
-        ("shell",                              "Interactive execute shell (Ctrl+D to return)"),
+        ("shell",                              "Semi-interactive shell via wrapped execute actions (Ctrl+D to return)"),
         ("comment [TEXT]",                     "Show or update session comment / ticket ref"),
         ("help",                               "Show this help"),
         ("exit / quit",                        "Exit the console"),
@@ -1264,6 +1581,73 @@ def console(
                         (item.get("startedAt") or "")[:19],
                     )
                 out.print(t)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "alerts":
+            alert_status = _get_opt(args, "--status")
+            try:
+                result = client.search_alerts(endpoint_id, status=alert_status)
+                _print_alerts(result, f"Alerts — {hostname}", False, base_url=load_config().url)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "osquery":
+            oq_query   = _get_opt(args, "--query")
+            oq_saved   = _get_opt(args, "--saved-query-id")
+            oq_pack    = _get_opt(args, "--pack-id")
+            oq_no_wait = "--no-wait" in args
+            if not any([oq_query, oq_saved, oq_pack]):
+                err.print("[red]Error:[/red] provide --query SQL, --saved-query-id ID, or --pack-id ID")
+                continue
+            try:
+                result    = client.osquery_run([endpoint_id], query=oq_query, saved_query_id=oq_saved, pack_id=oq_pack)
+                action_id = result.get("data", {}).get("action_id") or result.get("data", {}).get("id", "")
+                if oq_no_wait:
+                    out.print(f"[bold cyan]Action ID:[/bold cyan] {action_id}")
+                else:
+                    with out.status("Waiting for osquery results..."):
+                        result = client.wait_for_osquery(action_id)
+                    oq_queries = result.get("data", {}).get("queries", [])
+                    for q in oq_queries:
+                        if q.get("failed", 0):
+                            err_msg = q.get("error_message") or q.get("error") or "unknown error"
+                            err.print(f"[yellow]Warning:[/yellow] query failed on {q.get('failed')} agent(s): {err_msg}")
+                    oq_query_action_id = oq_queries[0].get("action_id") if oq_queries else action_id
+                    expected_docs = sum(q.get("docs", 0) for q in oq_queries)
+                    if expected_docs > 0:
+                        with out.status("Waiting for results to be indexed..."):
+                            rows_result = client.wait_for_osquery_results(action_id, query_action_id=oq_query_action_id, expected_docs=expected_docs)
+                    else:
+                        rows_result = client.osquery_results(action_id, query_action_id=oq_query_action_id)
+                    _print_osquery_results(rows_result, as_json=False, action_id=action_id)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "osquery-results":
+            if not args:
+                err.print("[red]Error:[/red] provide an action ID")
+                continue
+            try:
+                _print_osquery_results(client.osquery_results(args[0], agent_id=endpoint_id), as_json=False)
+            except EDRError as exc:
+                err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "osquery-saved":
+            try:
+                result = client.osquery_saved_queries()
+                data   = result.get("data", [])
+                items  = data if isinstance(data, list) else data.get("items", data.get("saved_queries", []))
+                if not items:
+                    out.print("[yellow]No saved queries found.[/yellow]")
+                else:
+                    t = Table(title="Saved osquery queries")
+                    t.add_column("ID", style="cyan")
+                    t.add_column("Name")
+                    t.add_column("Query", max_width=60, style="dim")
+                    for item in items:
+                        t.add_row(item.get("id", ""), item.get("name", ""), item.get("query", ""))
+                    out.print(t)
             except EDRError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
