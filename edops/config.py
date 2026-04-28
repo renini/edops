@@ -5,7 +5,7 @@ import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-CONFIG_DIR = Path.home() / ".config" / "elastic-edr"
+CONFIG_DIR = Path.home() / ".config" / "edops"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 _FIELDS = {
@@ -35,19 +35,19 @@ def load_config() -> Config:
         except Exception:
             pass
 
-    env_verify = os.environ.get("ELASTIC_EDR_VERIFY_SSL", "")
+    env_verify = os.environ.get("EDOPS_VERIFY_SSL", "")
     return Config(
-        url=os.environ.get("ELASTIC_EDR_URL") or file_cfg.url,
-        api_key=os.environ.get("ELASTIC_EDR_API_KEY") or file_cfg.api_key,
-        username=os.environ.get("ELASTIC_EDR_USERNAME") or file_cfg.username,
-        password=os.environ.get("ELASTIC_EDR_PASSWORD") or file_cfg.password,
+        url=os.environ.get("EDOPS_URL") or file_cfg.url,
+        api_key=os.environ.get("EDOPS_API_KEY") or file_cfg.api_key,
+        username=os.environ.get("EDOPS_USERNAME") or file_cfg.username,
+        password=os.environ.get("EDOPS_PASSWORD") or file_cfg.password,
         verify_ssl=(
             env_verify.lower() not in ("false", "0", "no")
             if env_verify
             else file_cfg.verify_ssl
         ),
-        ca_cert=os.environ.get("ELASTIC_EDR_CA_CERT") or file_cfg.ca_cert,
-        space_id=os.environ.get("ELASTIC_EDR_SPACE_ID") or file_cfg.space_id,
+        ca_cert=os.environ.get("EDOPS_CA_CERT") or file_cfg.ca_cert,
+        space_id=os.environ.get("EDOPS_SPACE_ID") or file_cfg.space_id,
         require_comment=file_cfg.require_comment,
     )
 

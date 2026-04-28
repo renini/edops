@@ -1,7 +1,7 @@
 """Unit tests for KibanaClient that don't require network access."""
 import pytest
 
-from edops.client import EDRError, KibanaClient
+from edops.client import EdopsError, KibanaClient
 from edops.config import Config
 
 BASE = "http://kibana-test:5601"
@@ -39,11 +39,11 @@ class TestAuthHeaders:
 
 class TestConfigValidation:
     def test_missing_url_raises(self):
-        with pytest.raises(EDRError, match="URL not configured"):
+        with pytest.raises(EdopsError, match="URL not configured"):
             KibanaClient(Config(url="", api_key="key"))
 
     def test_missing_credentials_raises(self):
-        with pytest.raises(EDRError, match="credentials"):
+        with pytest.raises(EdopsError, match="credentials"):
             KibanaClient(Config(url=BASE))
 
     def test_username_password_accepted(self):
