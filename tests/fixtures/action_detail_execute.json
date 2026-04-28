@@ -1,0 +1,54 @@
+{
+  "data": {
+    "action": "bbbb0001-0000-0000-0000-000000000001",
+    "id": "bbbb0001-0000-0000-0000-000000000001",
+    "agentType": "endpoint",
+    "agents": [
+      "aaaa0001-0000-0000-0000-000000000001"
+    ],
+    "hosts": {
+      "aaaa0001-0000-0000-0000-000000000001": {
+        "name": "workstation-lin-01"
+      }
+    },
+    "command": "execute",
+    "startedAt": "2026-04-27T04:36:59.182Z",
+    "isCompleted": true,
+    "completedAt": "2026-04-27T04:37:03.000Z",
+    "wasSuccessful": true,
+    "isExpired": false,
+    "status": "successful",
+    "outputs": {
+      "aaaa0001-0000-0000-0000-000000000001": {
+        "type": "json",
+        "content": {
+          "cwd": "/opt/Elastic/Endpoint/state/response_actions",
+          "zip_size": 542,
+          "code": "ra_execute_success_done",
+          "stderr_truncated": false,
+          "stdout": "workstation-lin-01\n",
+          "output_file_id": "ffff0001-0000-0000-0000-000000000001",
+          "shell": "bash",
+          "stdout_truncated": false,
+          "shell_code": 0,
+          "stderr": "",
+          "return_code": 0,
+          "downloadUri": "/api/endpoint/action/bbbb0001-0000-0000-0000-000000000001/file/bbbb0001-0000-0000-0000-000000000001.aaaa0001-0000-0000-0000-000000000001/download"
+        }
+      }
+    },
+    "agentState": {
+      "aaaa0001-0000-0000-0000-000000000001": {
+        "isCompleted": true,
+        "wasSuccessful": true,
+        "completedAt": "2026-04-27T04:37:03.000Z"
+      }
+    },
+    "createdBy": "elastic",
+    "comment": "INC-1234",
+    "parameters": {
+      "command": "hostname",
+      "timeout": 60
+    }
+  }
+}

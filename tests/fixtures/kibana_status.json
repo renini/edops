@@ -1,0 +1,18 @@
+{
+  "name": "kibana-node-1",
+  "uuid": "eeee0001-0000-0000-0000-000000000001",
+  "version": {
+    "number": "9.3.3",
+    "build_hash": "bf7be757e102e9c064ff7161919d283963c7d93d",
+    "build_number": 96197,
+    "build_snapshot": false,
+    "build_flavor": "traditional",
+    "build_date": "2026-04-01T20:15:34.673Z"
+  },
+  "status": {
+    "overall": {
+      "level": "available",
+      "summary": "All services and plugins are available"
+    }
+  }
+}

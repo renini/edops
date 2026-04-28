@@ -1,0 +1,91 @@
+{
+  "metadata": {
+    "@timestamp": "2026-04-24T08:09:25.299803656Z",
+    "Endpoint": {
+      "capabilities": [
+        "kill_process",
+        "suspend_process",
+        "running_processes",
+        "get_file",
+        "upload_file",
+        "execute",
+        "scan",
+        "isolation",
+        "session_data"
+      ],
+      "configuration": {
+        "isolation": false
+      },
+      "state": {
+        "orphaned": false,
+        "isolation": false,
+        "tamper_protection": false
+      },
+      "policy": {
+        "applied": {
+          "name": "defend",
+          "id": "cccc0002-0000-0000-0000-000000000002",
+          "endpoint_policy_version": "5",
+          "version": "23",
+          "status": "success"
+        }
+      },
+      "status": "enrolled"
+    },
+    "agent": {
+      "id": "aaaa0001-0000-0000-0000-000000000001",
+      "type": "endpoint",
+      "version": "9.3.3+build202604082258"
+    },
+    "elastic": {
+      "agent": {
+        "id": "aaaa0001-0000-0000-0000-000000000001"
+      }
+    },
+    "host": {
+      "hostname": "workstation-lin-01",
+      "name": "workstation-lin-01",
+      "id": "aabbccddeeff00112233445566778899",
+      "architecture": "x86_64",
+      "ip": [
+        "127.0.0.1",
+        "::1",
+        "10.0.1.11",
+        "fe80::8358:46c0:98e:db99"
+      ],
+      "mac": [
+        "00-50-56-aa-bb-01"
+      ],
+      "os": {
+        "Ext": {
+          "variant": "Debian"
+        },
+        "kernel": "6.12.74+deb13+1-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.74-2 (2026-03-08)",
+        "name": "Linux",
+        "family": "debian",
+        "type": "linux",
+        "version": "13.4",
+        "platform": "debian",
+        "full": "Debian 13.4"
+      }
+    }
+  },
+  "host_status": "healthy",
+  "policy_info": {
+    "agent": {
+      "applied": {
+        "revision": 23,
+        "id": "cccc0001-0000-0000-0000-000000000001"
+      },
+      "configured": {
+        "revision": 23,
+        "id": "cccc0001-0000-0000-0000-000000000001"
+      }
+    },
+    "endpoint": {
+      "revision": 5,
+      "id": "cccc0002-0000-0000-0000-000000000002"
+    }
+  },
+  "last_checkin": "2026-04-28T13:07:14Z"
+}

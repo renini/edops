@@ -1,0 +1,68 @@
+{
+  "took": 4,
+  "timed_out": false,
+  "_shards": {"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+  "hits": {
+    "total": {"value": 2, "relation": "eq"},
+    "max_score": null,
+    "hits": [
+      {
+        "_id": "alert-id-0000000000000001",
+        "_index": ".internal.alerts-security.alerts-default-000001",
+        "_source": {
+          "@timestamp": "2026-04-27T09:15:32.100Z",
+          "agent": {
+            "id": "aaaa0001-0000-0000-0000-000000000001"
+          },
+          "kibana": {
+            "alert": {
+              "severity": "high",
+              "rule": {
+                "name": "Suspicious Process Execution via WMI"
+              },
+              "workflow_status": "open"
+            }
+          },
+          "process": {
+            "name": "cmd.exe",
+            "pid": 4488,
+            "command_line": "cmd.exe /c whoami"
+          },
+          "host": {
+            "name": "workstation-lin-01",
+            "id": "aabbccddeeff00112233445566778899"
+          }
+        }
+      },
+      {
+        "_id": "alert-id-0000000000000002",
+        "_index": ".internal.alerts-security.alerts-default-000001",
+        "_source": {
+          "@timestamp": "2026-04-27T08:44:11.500Z",
+          "agent": {
+            "id": "aaaa0001-0000-0000-0000-000000000001"
+          },
+          "kibana": {
+            "alert": {
+              "severity": "medium",
+              "rule": {
+                "name": "Malware - Detected - Elastic Endpoint"
+              },
+              "workflow_status": "acknowledged"
+            }
+          },
+          "file": {
+            "name": "malware.exe",
+            "path": "/tmp/malware.exe"
+          },
+          "source": {
+            "ip": "10.0.1.99"
+          },
+          "destination": {
+            "ip": "198.51.100.42"
+          }
+        }
+      }
+    ]
+  }
+}
