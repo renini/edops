@@ -10,17 +10,17 @@ import httpx
 from .config import Config
 
 
-class EDRError(Exception):
+class EdopsError(Exception):
     pass
 
 
 class KibanaClient:
     def __init__(self, cfg: Config, verbose: bool = False) -> None:
         if not cfg.url:
-            raise EDRError("Kibana URL not configured. Run: edr config set --url <url>")
+            raise EdopsError("Kibana URL not configured. Run: edops config set --url <url>")
         if not cfg.api_key and not (cfg.username and cfg.password):
-            raise EDRError(
-                "No credentials configured. Run: edr config set --api-key <key>"
+            raise EdopsError(
+                "No credentials configured. Run: edops config set --api-key <key>"
             )
 
         self._base    = cfg.url.rstrip("/")
@@ -62,9 +62,9 @@ class KibanaClient:
         try:
             resp = self._http.request(method, url, **kw)
         except httpx.ConnectError as exc:
-            raise EDRError(f"Cannot connect to {self._base}: {exc}") from exc
+            raise EdopsError(f"Cannot connect to {self._base}: {exc}") from exc
         except httpx.TimeoutException as exc:
-            raise EDRError(f"Request timed out: {exc}") from exc
+            raise EdopsError(f"Request timed out: {exc}") from exc
 
         if self._verbose:
             try:
@@ -78,7 +78,7 @@ class KibanaClient:
                 msg = body.get("message") or body.get("error") or resp.text
             except Exception:
                 msg = resp.text
-            raise EDRError(f"HTTP {resp.status_code}: {msg}")
+            raise EdopsError(f"HTTP {resp.status_code}: {msg}")
 
         return resp.json()
 
@@ -107,7 +107,7 @@ class KibanaClient:
     ) -> dict:
         p = Path(file_path)
         if not p.exists():
-            raise EDRError(f"File not found: {file_path}")
+            raise EdopsError(f"File not found: {file_path}")
 
         # multipart/form-data — parameters encoded as JSON string per Elastic spec
         data: dict[str, Any] = {
@@ -124,14 +124,14 @@ class KibanaClient:
             try:
                 resp = self._http.post(url, data=data, files={"file": (p.name, fh)})
             except httpx.TimeoutException as exc:
-                raise EDRError(f"Upload timed out: {exc}") from exc
+                raise EdopsError(f"Upload timed out: {exc}") from exc
 
         if not resp.is_success:
             try:
                 msg = resp.json().get("message") or resp.text
             except Exception:
                 msg = resp.text
-            raise EDRError(f"HTTP {resp.status_code}: {msg}")
+            raise EdopsError(f"HTTP {resp.status_code}: {msg}")
         return resp.json()
 
     def get_kibana_status(self) -> dict:
@@ -303,9 +303,9 @@ class KibanaClient:
         try:
             resp = self._http.get(url, timeout=120.0)
         except httpx.TimeoutException as exc:
-            raise EDRError(f"Download timed out: {exc}") from exc
+            raise EdopsError(f"Download timed out: {exc}") from exc
         if not resp.is_success:
-            raise EDRError(f"Download failed HTTP {resp.status_code}")
+            raise EdopsError(f"Download failed HTTP {resp.status_code}")
         return resp.content
 
     # ── polling helper ────────────────────────────────────────────────────────
@@ -339,7 +339,7 @@ class KibanaClient:
                     return result
 
             if time.monotonic() >= deadline:
-                raise EDRError(
+                raise EdopsError(
                     f"Timed out waiting for action {action_id} after {timeout}s"
                 )
             time.sleep(poll_interval)

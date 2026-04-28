@@ -246,19 +246,19 @@ def test_submit_action_post_body(kibana_client):
 
 @respx.mock
 def test_http_error_raises_edr_error(kibana_client):
-    from edops.client import EDRError
+    from edops.client import EdopsError
 
     respx.get(_url("/api/status")).mock(
         return_value=httpx.Response(401, json={"message": "Unauthorized"})
     )
-    with pytest.raises(EDRError, match="401"):
+    with pytest.raises(EdopsError, match="401"):
         kibana_client.get_kibana_status()
 
 
 @respx.mock
 def test_connect_error_raises_edr_error(kibana_client):
-    from edops.client import EDRError
+    from edops.client import EdopsError
 
     respx.get(_url("/api/status")).mock(side_effect=httpx.ConnectError("refused"))
-    with pytest.raises(EDRError, match="Cannot connect"):
+    with pytest.raises(EdopsError, match="Cannot connect"):
         kibana_client.get_kibana_status()

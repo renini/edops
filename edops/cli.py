@@ -18,16 +18,16 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from .client import EDRError, KibanaClient
+from .client import EdopsError, KibanaClient
 from .config import Config, load_config, save_config
 
 app = typer.Typer(
-    name="edr",
-    help="Elastic Endpoint Security / Defend EDR response actions CLI (Elastic 9.x)",
+    name="edops",
+    help="Elastic Defend Operations - response actions CLI for Elastic 9.x XDR",
     no_args_is_help=True,
     rich_markup_mode="rich",
 )
-config_app = typer.Typer(help="Manage connection configuration", no_args_is_help=True)
+config_app = typer.Typer(help="Manage connection configuration and options.", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 
 out = Console()
@@ -52,7 +52,7 @@ def _global_options(
 def _client() -> KibanaClient:
     try:
         return KibanaClient(load_config(), verbose=_verbose)
-    except EDRError as exc:
+    except EdopsError as exc:
         err.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
 
@@ -65,7 +65,7 @@ def _check_capability(client: KibanaClient, endpoint_id: str, capability: str) -
     """
     try:
         meta = client.get_endpoint_metadata(endpoint_id)
-    except EDRError:
+    except EdopsError:
         return
 
     ep = meta.get("metadata", {}).get("Endpoint", {})
@@ -74,7 +74,7 @@ def _check_capability(client: KibanaClient, endpoint_id: str, capability: str) -
 
     if capabilities and capability not in capabilities:
         os_hint = f" (host OS: {os_name})" if os_name else ""
-        raise EDRError(
+        raise EdopsError(
             f"endpoint does not support '{capability}'{os_hint}. "
             f"Advertised capabilities: {', '.join(capabilities)}"
         )
@@ -94,7 +94,7 @@ def _print_action(data: dict, as_json: bool) -> None:
     out.print(f"[cyan]Started:[/cyan]    {d.get('startedAt', 'N/A')}")
 
 
-def _handle(exc: EDRError) -> None:
+def _handle(exc: EdopsError) -> None:
     err.print(f"[red]Error:[/red] {exc}")
     raise typer.Exit(1)
 
@@ -106,7 +106,7 @@ def _require_comment(comment: Optional[str]) -> None:
             "[red]Error:[/red] a comment is required by your configuration.\n"
             "[dim]Pass [bold]--comment INC-1234[/bold] with a ticket or case reference, "
             "or disable the requirement with: "
-            "[bold]edr config set --no-require-comment[/bold][/dim]"
+            "[bold]edops config set --no-require-comment[/bold][/dim]"
         )
         raise typer.Exit(1)
 
@@ -125,7 +125,7 @@ def config_set(
     no_verify_ssl: Annotated[bool, typer.Option("--no-verify-ssl", help="Disable TLS verification")] = False,
     require_comment: Annotated[Optional[bool], typer.Option("--require-comment/--no-require-comment", help="Require a comment/ticket reference on every action")] = None,
 ):
-    """Set connection configuration (stored in ~/.config/elastic-edr/config.json)."""
+    """Set connection configuration (stored in ~/.config/edops/config.json)."""
     cfg = load_config()
     if url is not None:
         cfg.url = url
@@ -155,13 +155,10 @@ def config_show():
     t.add_column("Key", style="cyan", min_width=12)
     t.add_column("Value")
 
-    def mask(s: str) -> str:
-        return ("*" * 8 + s[-4:]) if len(s) > 8 else ("*" * len(s) if s else "[dim]not set[/dim]")
-
     t.add_row("url", cfg.url or "[dim]not set[/dim]")
-    t.add_row("api_key", mask(cfg.api_key))
+    t.add_row("api_key", cfg.api_key or "[dim]not set[/dim]")
     t.add_row("username", cfg.username or "[dim]not set[/dim]")
-    t.add_row("password", mask(cfg.password))
+    t.add_row("password", cfg.password or "[dim]not set[/dim]")
     t.add_row("space_id", cfg.space_id)
     t.add_row("verify_ssl", str(cfg.verify_ssl))
     t.add_row("ca_cert", cfg.ca_cert or "[dim]not set[/dim]")
@@ -188,7 +185,7 @@ def isolate(
             with out.status("Waiting for isolation to complete..."):
                 result = client.wait_for_action(result["data"]["id"])
         _print_action(result, as_json)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -208,7 +205,7 @@ def unisolate(
             with out.status("Waiting..."):
                 result = client.wait_for_action(result["data"]["id"])
         _print_action(result, as_json)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -232,7 +229,7 @@ def processes(
         with out.status("Retrieving process list..."):
             result = client.wait_for_action(action_id)
         _print_processes(result, endpoint_id, as_json)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -287,7 +284,7 @@ def kill_process(
             with out.status("Waiting..."):
                 result = client.wait_for_action(result["data"]["id"])
         _print_action(result, as_json)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -317,7 +314,7 @@ def suspend_process(
             with out.status("Waiting..."):
                 result = client.wait_for_action(result["data"]["id"])
         _print_action(result, as_json)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -346,7 +343,7 @@ def get_file(
             return
 
         _save_file_output(client, result, action_id, endpoint_id, output_dir, comment=comment)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -394,7 +391,7 @@ def execute(
             _save_file_output(client, result, action_id, endpoint_id, output_dir)
         else:
             _print_action(result, as_json)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -404,6 +401,7 @@ def upload(
     file: Annotated[str, typer.Option(help="Local file to upload")],
     overwrite: Annotated[bool, typer.Option("--overwrite", help="Overwrite if file exists")] = False,
     comment: Annotated[Optional[str], typer.Option(help="Reason / comment")] = None,
+    no_wait: Annotated[bool, typer.Option("--no-wait", help="Return immediately without polling for completion")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
 ):
     """Upload a file to an endpoint."""
@@ -412,8 +410,21 @@ def upload(
     try:
         with out.status(f"Uploading {file} ..."):
             result = client.upload_file([endpoint_id], file, overwrite=overwrite, comment=comment)
+        if no_wait:
+            _print_action(result, as_json)
+            return
+        action_id = result["data"]["id"]
+        with out.status("Waiting for upload to complete..."):
+            result = client.wait_for_action(action_id)
         _print_action(result, as_json)
-    except EDRError as exc:
+        if not as_json:
+            data = result.get("data", {})
+            ep_out = data.get("outputs", {}).get(endpoint_id, {})
+            content = ep_out.get("content", {})
+            path = content.get("path")
+            if path:
+                out.print(f"[green]File saved on endpoint at:[/green] {path}")
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -435,7 +446,7 @@ def scan(
             with out.status(f"Scanning {path} ..."):
                 result = client.wait_for_action(action_id)
         _print_action(result, as_json)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -459,7 +470,7 @@ def memory_dump(
 
     Checks endpoint capabilities before submitting. The dump is written to the
     endpoint first; when complete the output contains the remote path — use
-    'edr get-file' to retrieve it.
+    'edops get-file' to retrieve it.
     """
     _require_comment(comment)
     if pid is not None and entity_id is not None:
@@ -498,13 +509,13 @@ def memory_dump(
         dump_path = content.get("dump_file_path") or content.get("path")
         if dump_path:
             out.print(f"[green]Dump written on endpoint at:[/green] {dump_path}")
-            out.print(f"Retrieve it with: [bold]edr get-file {endpoint_id} --path \"{dump_path}\" --output-dir {output_dir}[/bold]")
+            out.print(f"Retrieve it with: [bold]edops get-file {endpoint_id} --path \"{dump_path}\" --output-dir {output_dir}[/bold]")
         elif ep_out.get("type") == "file":
             _save_file_output(client, result, action_id, endpoint_id, output_dir)
         else:
             out.print("[yellow]Dump action completed. Check the output below for the file path:[/yellow]")
             typer.echo(json.dumps(result.get("data", {}).get("outputs", {}), indent=2))
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -543,7 +554,7 @@ def status(
             out.print(t)
         if errors := data.get("errors", []):
             out.print(f"[red]Errors:[/red] {'; '.join(errors)}")
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -590,7 +601,7 @@ def actions(
                 (item.get("startedAt") or "")[:19],
             )
         out.print(t)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -638,26 +649,23 @@ def _print_alerts(result: dict, title: str, as_json: bool, base_url: str = "") -
         ts       = (_af(src, "@timestamp"))[:19].replace("T", " ")
         severity = (
             _af(src, "kibana", "alert", "severity")
-            or _af(src, "kibana.alert.severity")
             or _af(src, "signal", "rule", "severity")
         )
         rule = (
             _af(src, "kibana", "alert", "rule", "name")
-            or _af(src, "kibana.alert.rule.name")
             or _af(src, "signal", "rule", "name")
         )
         status = (
             _af(src, "kibana", "alert", "workflow_status")
-            or _af(src, "kibana.alert.workflow_status")
             or _af(src, "signal", "status")
             or "open"
         )
 
         # Build a compact indicator from whichever artefact is present
-        proc  = _af(src, "process", "name") or _af(src, "process.name")
-        fname = _af(src, "file", "name")    or _af(src, "file.name")
-        src_ip = _af(src, "source", "ip")  or _af(src, "source.ip")
-        dst_ip = _af(src, "destination", "ip") or _af(src, "destination.ip")
+        proc   = _af(src, "process", "name")
+        fname  = _af(src, "file", "name")
+        src_ip = _af(src, "source", "ip")
+        dst_ip = _af(src, "destination", "ip")
 
         parts: list[str] = []
         if proc:
@@ -700,7 +708,7 @@ def alerts(
     try:
         result = client.search_alerts(endpoint_id, page=page, page_size=page_size, status=status)
         _print_alerts(result, f"Alerts — {endpoint_id[:8]}...", as_json, base_url=cfg.url)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -807,7 +815,7 @@ def osquery_run_cmd(
                 out.print(f"[bold cyan]Action ID:[/bold cyan]       {action_id}")
                 if query_action_id_nowait:
                     out.print(f"[cyan]Query Action ID:[/cyan]  {query_action_id_nowait}")
-                out.print(f"[dim]Fetch results later: edr osquery results {action_id} {query_action_id_nowait}[/dim]")
+                out.print(f"[dim]Fetch results later: edops osquery results {action_id} {query_action_id_nowait}[/dim]")
             return
 
         with out.status(f"Waiting for osquery results (timeout: {timeout}s)..."):
@@ -838,7 +846,7 @@ def osquery_run_cmd(
         out.print(f"[bold cyan]Action ID:[/bold cyan]       {action_id}")
         out.print(f"[cyan]Query Action ID:[/cyan]  {query_action_id}")
 
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -855,7 +863,7 @@ def osquery_results_cmd(
     try:
         result = client.osquery_results(action_id, query_action_id=query_action_id, page=page, page_size=page_size)
         _print_osquery_results(result, as_json)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -891,7 +899,7 @@ def osquery_saved_cmd(
                 item.get("query", ""),
             )
         out.print(t)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -903,13 +911,16 @@ def _mac_to_dash(mac: str) -> str:
     return mac.lower().replace(":", "-").replace(".", "-")
 
 
-def _build_fleet_kuery(term: str) -> str:
+def _build_fleet_kuery(term: str) -> Optional[str]:
     """KQL for /api/fleet/agents — mirrors the format that works in Kibana.
     Trailing wildcards supplied by the user are stripped; we always append one
     to the hostname clause ourselves so prefix search always works.
     MAC is searched in both colon and dash format since storage varies.
+    Returns None for a bare wildcard so the caller omits the kuery param entirely.
     """
-    base      = term.rstrip("*")
+    base = term.rstrip("*")
+    if not base:
+        return None
     esc       = base.replace("\\", "\\\\").replace('"', '\\"')
     mac_colon = _mac_to_colon(base).replace('"', '\\"')
     mac_dash  = _mac_to_dash(base).replace('"', '\\"')
@@ -925,13 +936,13 @@ def _build_fleet_kuery(term: str) -> str:
 
 @app.command()
 def search(
-    query: Annotated[str, typer.Argument(help="Hostname (prefix), IP address, or MAC address")],
+    query: Annotated[Optional[str], typer.Argument(help="Hostname (prefix), IP, or MAC — omit to list all")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
 ):
     """Search enrolled Fleet agents by hostname, IP, or MAC address."""
     client = _client()
     try:
-        result = client.search_fleet_agents(kuery=_build_fleet_kuery(query.strip()))
+        result = client.search_fleet_agents(kuery=_build_fleet_kuery((query or "").strip()))
         if as_json:
             typer.echo(json.dumps(result, indent=2))
             return
@@ -984,7 +995,7 @@ def search(
                 (item.get("last_checkin") or "")[:19].replace("T", " "),
             )
         out.print(t)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -1001,7 +1012,7 @@ def metadata(
             typer.echo(json.dumps(result, indent=2))
             return
         _print_metadata(result)
-    except EDRError as exc:
+    except EdopsError as exc:
         _handle(exc)
 
 
@@ -1130,7 +1141,7 @@ def _save_file_output(
         err.print(
             f"[yellow]Warning:[/yellow] action [cyan]{action_id}[/cyan] completed "
             f"but no outputs were returned yet.\n"
-            f"Run [bold]edr status {action_id}[/bold] to check again."
+            f"Run [bold]edops status {action_id}[/bold] to check again."
         )
         return
 
@@ -1150,7 +1161,7 @@ def _save_file_output(
         err.print(
             f"[yellow]Warning:[/yellow] expected downloadable output but got "
             f"[bold]{otype!r}[/bold] for endpoint [cyan]{endpoint_id}[/cyan].\n"
-            f"Run [bold]edr status {action_id} --json[/bold] to inspect the raw output."
+            f"Run [bold]edops status {action_id} --json[/bold] to inspect the raw output."
         )
         return
 
@@ -1253,6 +1264,36 @@ def _emit(text: str, dest: "io.TextIOBase" = sys.stdout) -> None:
     dest.flush()
 
 
+def _print_shell_output(client: KibanaClient, result: dict, endpoint_id: str, action_id: str) -> None:
+    data   = result.get("data", {})
+    ep_out = data.get("outputs", {}).get(endpoint_id, {})
+    otype  = ep_out.get("type")
+    rc: Optional[int] = None
+
+    if otype == "file":
+        content = ep_out.get("content", {})
+        file_id = content.get("file_id") or f"{action_id}.{endpoint_id}"
+        with _Spinner("downloading"):
+            raw = client.download_file(action_id, file_id)
+        stdout_text, stderr_text, rc = _parse_zip_output(raw)
+        _emit(stdout_text, sys.stdout)
+        _emit(stderr_text, sys.stderr)
+
+    elif otype == "json":
+        content = ep_out.get("content", {})
+        _emit(content.get("stdout", ""), sys.stdout)
+        _emit(content.get("stderr", ""), sys.stderr)
+        rc = content.get("return_code", content.get("exit_code"))
+
+    else:
+        sys.stderr.write(f"[no output — action status: {data.get('status')}]\n")
+        sys.stderr.flush()
+
+    if rc is not None and rc != 0:
+        sys.stderr.write(f"\033[2m[exit {rc}]\033[0m\n")
+        sys.stderr.flush()
+
+
 @app.command()
 def shell(
     endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
@@ -1274,7 +1315,7 @@ def shell(
     client = _client()
     short = endpoint_id[:8]
 
-    out.print(f"\n[bold]EDR Shell[/bold]  [cyan]{endpoint_id}[/cyan]")
+    out.print(f"\n[bold]Edops Shell[/bold]  [cyan]{endpoint_id}[/cyan]")
     out.print("[dim]Ctrl+D or 'exit' to quit  ·  commands routed via Kibana execute action[/dim]\n")
 
     session: PromptSession = PromptSession(history=InMemoryHistory())
@@ -1311,35 +1352,9 @@ def shell(
             with _Spinner("waiting"):
                 result = client.wait_for_action(action_id, timeout=timeout + 30)
 
-            data = result.get("data", {})
-            ep_out = data.get("outputs", {}).get(endpoint_id, {})
-            otype = ep_out.get("type")
-            rc: Optional[int] = None
+            _print_shell_output(client, result, endpoint_id, action_id)
 
-            if otype == "file":
-                content = ep_out.get("content", {})
-                file_id = content.get("file_id") or f"{action_id}.{endpoint_id}"
-                with _Spinner("downloading"):
-                    raw = client.download_file(action_id, file_id)
-                stdout_text, stderr_text, rc = _parse_zip_output(raw)
-                _emit(stdout_text, sys.stdout)
-                _emit(stderr_text, sys.stderr)
-
-            elif otype == "json":
-                content = ep_out.get("content", {})
-                _emit(content.get("stdout", ""), sys.stdout)
-                _emit(content.get("stderr", ""), sys.stderr)
-                rc = content.get("return_code", content.get("exit_code"))
-
-            else:
-                sys.stderr.write(f"[no output — action status: {data.get('status')}]\n")
-                sys.stderr.flush()
-
-            if rc is not None and rc != 0:
-                sys.stderr.write(f"\033[2m[exit {rc}]\033[0m\n")
-                sys.stderr.flush()
-
-        except EDRError as exc:
+        except EdopsError as exc:
             sys.stderr.write(f"\033[31mError:\033[0m {exc}\n")
             sys.stderr.flush()
         except KeyboardInterrupt:
@@ -1374,7 +1389,7 @@ def _parse_pid_entity(args: list[str]) -> tuple[Optional[int], Optional[str]]:
 
 
 class _ConsoleCompleter:
-    """prompt_toolkit completer for the EDR interactive console."""
+    """prompt_toolkit completer for the edops interactive console."""
 
     async def get_completions_async(self, document, complete_event):
         for item in self.get_completions(document, complete_event):
@@ -1388,7 +1403,7 @@ class _ConsoleCompleter:
         "suspend-process": ["--pid", "--entity-id"],
         "get-file":        ["--path", "--output-dir"],
         "execute":         ["--command", "--timeout", "--output-dir"],
-        "upload":          ["--file", "--overwrite"],
+        "upload":          ["--file", "--overwrite", "--no-wait"],
         "scan":            ["--path", "--wait"],
         "memory-dump":     ["--kernel", "--pid", "--entity-id", "--output-dir"],
         "status":          [],
@@ -1444,7 +1459,7 @@ def _console_help() -> None:
         ("suspend-process --pid N",            "Suspend process by PID"),
         ("get-file --path PATH [--output-dir DIR]",    "Retrieve a file (zip, password: elastic)"),
         ("execute --command CMD [--timeout N]",        "Execute a shell command"),
-        ("upload --file PATH [--overwrite]",           "Upload a file to endpoint"),
+        ("upload --file PATH [--overwrite] [--no-wait]", "Upload a file to endpoint"),
         ("scan --path PATH",                           "Scan a file or directory"),
         ("memory-dump [--pid N | --entity-id ID]",     "Memory dump (Windows); default: kernel"),
         ("  [--output-dir DIR]",               ""),
@@ -1472,7 +1487,7 @@ def console(
         help="Ticket / case reference attached to every API call (e.g. INC-1234)"
     )] = None,
 ):
-    """Interactive console targeting a single endpoint.
+    """Interactive Elastic Defend console targeting a single endpoint.
 
     Every response action in this session runs against the same endpoint.
     Set --comment to a ticket number (e.g. INC-1234) so every API call is
@@ -1487,13 +1502,28 @@ def console(
 
     client = _client()
 
-    # Resolve hostname for a nicer prompt
+    # Resolve endpoint details for the header
     short_id = endpoint_id[:8]
     hostname = short_id
+    console_ip  = ""
+    console_mac = ""
+    console_os  = ""
     try:
-        meta     = client.get_endpoint_metadata(endpoint_id)
-        hostname = meta.get("metadata", {}).get("host", {}).get("hostname") or short_id
-    except EDRError:
+        meta      = client.get_endpoint_metadata(endpoint_id)
+        md        = meta.get("metadata", {})
+        host      = md.get("host", {})
+        hostname  = host.get("hostname") or host.get("name") or short_id
+        ips: list = host.get("ip", [])
+        macs: list = host.get("mac", [])
+        os_info   = host.get("os", {})
+        console_ip  = ips[0] if ips else ""
+        console_mac = macs[0] if macs else ""
+        console_os  = (
+            os_info.get("full")
+            or os_info.get("name", "")
+            + (" " + os_info.get("version", "") if os_info.get("version") else "")
+        ).strip()
+    except EdopsError:
         pass
 
     session_comment: Optional[str] = comment
@@ -1504,7 +1534,17 @@ def console(
         complete_while_typing=True,
     )
 
-    out.print(f"\n[bold]EDR Console[/bold]  endpoint=[cyan]{endpoint_id}[/cyan]  host=[bold]{hostname}[/bold]")
+    header_parts = [
+        f"endpoint=[cyan]{endpoint_id}[/cyan]",
+        f"host=[bold]{hostname}[/bold]",
+    ]
+    if console_os:
+        header_parts.append(f"os=[dim]{console_os}[/dim]")
+    if console_ip:
+        header_parts.append(f"ip=[dim]{console_ip}[/dim]")
+    if console_mac:
+        header_parts.append(f"mac=[dim]{console_mac}[/dim]")
+    out.print("\n[bold]Elastic Defend Console[/bold]  " + "  ".join(header_parts))
     if session_comment:
         out.print(f"[dim]Comment: {session_comment}[/dim]")
     else:
@@ -1560,7 +1600,7 @@ def console(
         elif cmd == "metadata":
             try:
                 _print_metadata(client.get_endpoint_metadata(endpoint_id))
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "actions":
@@ -1587,7 +1627,7 @@ def console(
                         (item.get("startedAt") or "")[:19],
                     )
                 out.print(t)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "alerts":
@@ -1595,7 +1635,7 @@ def console(
             try:
                 result = client.search_alerts(endpoint_id, status=alert_status)
                 _print_alerts(result, f"Alerts — {hostname}", False, base_url=load_config().url)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "osquery":
@@ -1627,7 +1667,7 @@ def console(
                     else:
                         rows_result = client.osquery_results(action_id, query_action_id=oq_query_action_id)
                     _print_osquery_results(rows_result, as_json=False, action_id=action_id)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "osquery-results":
@@ -1636,7 +1676,7 @@ def console(
                 continue
             try:
                 _print_osquery_results(client.osquery_results(args[0], agent_id=endpoint_id), as_json=False)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "osquery-saved":
@@ -1654,7 +1694,7 @@ def console(
                     for item in items:
                         t.add_row(item.get("id", ""), item.get("name", ""), item.get("query", ""))
                     out.print(t)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "status":
@@ -1663,7 +1703,7 @@ def console(
                 continue
             try:
                 _print_action(client.get_action(args[0]), False)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         # ── isolation ─────────────────────────────────────────────────────────
@@ -1674,7 +1714,7 @@ def console(
                 with out.status(f"Waiting..."):
                     result = client.wait_for_action(action_id)
                 _print_action(result, False)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         # ── processes ─────────────────────────────────────────────────────────
@@ -1685,7 +1725,7 @@ def console(
                 with out.status("Retrieving process list..."):
                     result = client.wait_for_action(action_id)
                 _print_processes(result, endpoint_id, False)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd in ("kill-process", "suspend-process"):
@@ -1703,7 +1743,7 @@ def console(
                 with out.status("Waiting..."):
                     result = client.wait_for_action(action_id)
                 _print_action(result, False)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         # ── file operations ───────────────────────────────────────────────────
@@ -1719,7 +1759,7 @@ def console(
                 with out.status(f"Retrieving {path} ..."):
                     result = client.wait_for_action(action_id, wait_for_outputs=True)
                 _save_file_output(client, result, action_id, endpoint_id, output_dir, comment=session_comment)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "execute":
@@ -1752,20 +1792,33 @@ def console(
                         out.print(f"[bold]return code:[/bold] {rc}")
                 else:
                     _save_file_output(client, result, action_id, endpoint_id, output_dir)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "upload":
             file_path = _get_opt(args, "--file")
             overwrite = "--overwrite" in args
+            no_wait = "--no-wait" in args
             if not file_path:
                 err.print("[red]Error:[/red] provide --file PATH")
                 continue
             try:
                 with out.status(f"Uploading {file_path} ..."):
                     result = client.upload_file([endpoint_id], file_path, overwrite=overwrite, comment=session_comment)
-                _print_action(result, False)
-            except EDRError as exc:
+                if no_wait:
+                    _print_action(result, False)
+                else:
+                    action_id = result["data"]["id"]
+                    with out.status("Waiting for upload to complete..."):
+                        result = client.wait_for_action(action_id)
+                    _print_action(result, False)
+                    data = result.get("data", {})
+                    ep_out = data.get("outputs", {}).get(endpoint_id, {})
+                    content = ep_out.get("content", {})
+                    path = content.get("path")
+                    if path:
+                        out.print(f"[green]File saved on endpoint at:[/green] {path}")
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "scan":
@@ -1779,7 +1832,7 @@ def console(
                 with out.status(f"Scanning {path} ..."):
                     result = client.wait_for_action(action_id)
                 _print_action(result, False)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         # ── memory dump ───────────────────────────────────────────────────────
@@ -1811,7 +1864,7 @@ def console(
                     out.print(f"Retrieve with: [bold]get-file --path \"{dump_path}\" --output-dir {output_dir}[/bold]")
                 else:
                     _save_file_output(client, result, action_id, endpoint_id, output_dir)
-            except EDRError as exc:
+            except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
 
         # ── shell ─────────────────────────────────────────────────────────────
@@ -1856,33 +1909,9 @@ def console(
                     with _Spinner("waiting"):
                         result = client.wait_for_action(action_id, timeout=90)
 
-                    data   = result.get("data", {})
-                    ep_out = data.get("outputs", {}).get(endpoint_id, {})
-                    otype  = ep_out.get("type")
-                    rc: Optional[int] = None
+                    _print_shell_output(client, result, endpoint_id, action_id)
 
-                    if otype == "file":
-                        content = ep_out.get("content", {})
-                        file_id = content.get("file_id") or f"{action_id}.{endpoint_id}"
-                        with _Spinner("downloading"):
-                            raw = client.download_file(action_id, file_id)
-                        stdout_text, stderr_text, rc = _parse_zip_output(raw)
-                        _emit(stdout_text, sys.stdout)
-                        _emit(stderr_text, sys.stderr)
-                    elif otype == "json":
-                        content = ep_out.get("content", {})
-                        _emit(content.get("stdout", ""), sys.stdout)
-                        _emit(content.get("stderr", ""), sys.stderr)
-                        rc = content.get("return_code", content.get("exit_code"))
-                    else:
-                        sys.stderr.write(f"[no output — action status: {data.get('status')}]\n")
-                        sys.stderr.flush()
-
-                    if rc is not None and rc != 0:
-                        sys.stderr.write(f"\033[2m[exit {rc}]\033[0m\n")
-                        sys.stderr.flush()
-
-                except EDRError as exc:
+                except EdopsError as exc:
                     sys.stderr.write(f"\033[31mError:\033[0m {exc}\n")
                     sys.stderr.flush()
                 except KeyboardInterrupt:
