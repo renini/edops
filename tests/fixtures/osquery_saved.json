@@ -1,0 +1,33 @@
+{
+  "page": 1,
+  "per_page": 3,
+  "total": 72,
+  "data": [
+    {
+      "id": "wdigest_uselogoncredential_windows_elastic",
+      "created_at": "2022-08-09T20:41:21.490Z",
+      "created_by": "elastic",
+      "updated_at": "2022-08-09T20:41:21.490Z",
+      "updated_by": "elastic",
+      "description": "Search for the Wdigest UseLogonCredential registry key configured with the '1' value, indicating WDigest Authentication is enabled and plain text passwords are stored in LSASS.",
+      "interval": "3600",
+      "platform": "windows",
+      "prebuilt": true,
+      "query": "SELECT name, path, datetime(mtime, 'unixepoch', 'UTC') as ModificationTimeUTC, CASE data WHEN 1 THEN 'Enabled' WHEN 0 THEN 'Disabled' END as status, data FROM registry r WHERE r.path == 'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest\\UseLogonCredential'",
+      "saved_object_id": "osquery_manager-a08d7320-1823-11ed-89c6-331eb0db6d01"
+    },
+    {
+      "id": "winbaseobj_mutex_search_windows_elastic",
+      "created_at": "2022-08-09T12:44:51.150Z",
+      "created_by": "elastic",
+      "updated_at": "2022-08-09T12:44:51.150Z",
+      "updated_by": "elastic",
+      "description": "Search for the existence of a specified mutex. Malware families commonly define mutexes to prevent reinfection.",
+      "interval": "3600",
+      "platform": "windows",
+      "prebuilt": true,
+      "query": "SELECT object_name, object_type, session_id FROM winbaseobj WHERE object_type == 'Mutant' AND object_name LIKE '%InsertMutex_Here%'",
+      "saved_object_id": "osquery_manager-0f61edf0-17e1-11ed-89c6-331eb0db6d01"
+    }
+  ]
+}

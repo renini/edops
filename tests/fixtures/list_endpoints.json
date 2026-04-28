@@ -1,0 +1,60 @@
+{
+  "data": [
+    {
+      "metadata": {
+        "@timestamp": "2026-04-24T08:09:25.299803656Z",
+        "Endpoint": {
+          "capabilities": [
+            "kill_process",
+            "suspend_process",
+            "running_processes",
+            "get_file",
+            "upload_file",
+            "execute",
+            "scan",
+            "isolation",
+            "session_data"
+          ],
+          "state": {
+            "isolation": false,
+            "tamper_protection": false
+          },
+          "policy": {
+            "applied": {
+              "name": "defend",
+              "id": "cccc0002-0000-0000-0000-000000000002",
+              "version": "23",
+              "status": "success"
+            }
+          },
+          "status": "enrolled"
+        },
+        "agent": {
+          "id": "aaaa0001-0000-0000-0000-000000000001",
+          "version": "9.3.3+build202604082258"
+        },
+        "host": {
+          "hostname": "workstation-lin-01",
+          "name": "workstation-lin-01",
+          "id": "aabbccddeeff00112233445566778899",
+          "architecture": "x86_64",
+          "ip": ["127.0.0.1", "10.0.1.11"],
+          "mac": ["00-50-56-aa-bb-01"],
+          "os": {
+            "name": "Linux",
+            "full": "Debian 13.4",
+            "family": "debian",
+            "version": "13.4"
+          }
+        }
+      },
+      "host_status": "healthy",
+      "last_checkin": "2026-04-28T13:07:14Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "pageSize": 3,
+  "sortField": "enrolled_at",
+  "sortDirection": "desc"
+}

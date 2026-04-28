@@ -1,0 +1,33 @@
+{
+  "data": {
+    "id": "bbbb0003-0000-0000-0000-000000000003",
+    "command": "running_procs",
+    "agentType": "endpoint",
+    "agents": ["aaaa0001-0000-0000-0000-000000000001"],
+    "startedAt": "2026-04-27T10:00:00.000Z",
+    "isCompleted": true,
+    "completedAt": "2026-04-27T10:00:03.000Z",
+    "wasSuccessful": true,
+    "status": "successful",
+    "outputs": {
+      "aaaa0001-0000-0000-0000-000000000001": {
+        "type": "json",
+        "content": {
+          "entries": [
+            {"user": "root",    "pid": 1,    "entity_id": "entity-0001", "command": "/sbin/init"},
+            {"user": "root",    "pid": 312,  "entity_id": "entity-0312", "command": "/usr/bin/python3 /opt/Elastic/Agent/elastic-agent"},
+            {"user": "elastic", "pid": 1024, "entity_id": "entity-1024", "command": "elastic-endpoint"},
+            {"user": "elastic", "pid": 1980, "entity_id": "entity-1980", "command": "osquerybeat"}
+          ]
+        }
+      }
+    },
+    "agentState": {
+      "aaaa0001-0000-0000-0000-000000000001": {
+        "isCompleted": true,
+        "wasSuccessful": true,
+        "completedAt": "2026-04-27T10:00:03.000Z"
+      }
+    }
+  }
+}

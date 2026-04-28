@@ -134,6 +134,9 @@ class KibanaClient:
             raise EDRError(f"HTTP {resp.status_code}: {msg}")
         return resp.json()
 
+    def get_kibana_status(self) -> dict:
+        return self._req("GET", "/api/status")
+
     # ── endpoint metadata ─────────────────────────────────────────────────────
 
     def get_endpoint_metadata(self, endpoint_id: str) -> dict:

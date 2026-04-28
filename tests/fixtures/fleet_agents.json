@@ -1,0 +1,87 @@
+{
+  "items": [
+    {
+      "id": "aaaa0001-0000-0000-0000-000000000001",
+      "type": "PERMANENT",
+      "active": true,
+      "enrolled_at": "2026-04-23T06:16:20Z",
+      "last_checkin": "2026-04-28T13:05:27Z",
+      "last_checkin_status": "online",
+      "policy_id": "cccc0001-0000-0000-0000-000000000001",
+      "policy_revision": 23,
+      "status": "online",
+      "agent": {
+        "id": "aaaa0001-0000-0000-0000-000000000001",
+        "version": "9.3.3+build202604082258"
+      },
+      "local_metadata": {
+        "elastic": {
+          "agent": {
+            "id": "aaaa0001-0000-0000-0000-000000000001",
+            "version": "9.3.3+build202604082258",
+            "upgradeable": false
+          }
+        },
+        "host": {
+          "architecture": "x86_64",
+          "hostname": "workstation-lin-01",
+          "id": "aabbccddeeff00112233445566778899",
+          "ip": ["127.0.0.1/8", "10.0.1.11/24", "::1/128", "fe80::8358:46c0:98e:db99/64"],
+          "mac": ["00:50:56:aa:bb:01"],
+          "name": "workstation-lin-01"
+        },
+        "os": {
+          "family": "debian",
+          "full": "Debian GNU/Linux trixie(13 (trixie))",
+          "kernel": "6.12.74+deb13+1-amd64",
+          "name": "Debian GNU/Linux",
+          "platform": "debian",
+          "version": "13 (trixie)"
+        }
+      }
+    },
+    {
+      "id": "aaaa0002-0000-0000-0000-000000000002",
+      "type": "PERMANENT",
+      "active": true,
+      "enrolled_at": "2026-04-22T08:00:00Z",
+      "last_checkin": "2026-04-28T13:04:10Z",
+      "last_checkin_status": "online",
+      "policy_id": "cccc0001-0000-0000-0000-000000000001",
+      "policy_revision": 23,
+      "status": "online",
+      "agent": {
+        "id": "aaaa0002-0000-0000-0000-000000000002",
+        "version": "9.3.3+build202604082258"
+      },
+      "local_metadata": {
+        "elastic": {
+          "agent": {
+            "id": "aaaa0002-0000-0000-0000-000000000002",
+            "version": "9.3.3+build202604082258",
+            "upgradeable": true
+          }
+        },
+        "host": {
+          "architecture": "x86_64",
+          "hostname": "workstation-win-01",
+          "id": "9aa200000000000000000000000000001",
+          "ip": ["fe80::781a:be17:b012:6caf/64", "10.0.1.12/24", "::1/128", "127.0.0.1/8"],
+          "mac": ["00:0c:29:aa:bb:02"],
+          "name": "workstation-win-01"
+        },
+        "os": {
+          "family": "windows",
+          "full": "Windows 10 Pro(10.0)",
+          "kernel": "10.0.19041.2006 (WinBuild.160101.0800)",
+          "name": "Windows 10 Pro",
+          "platform": "windows",
+          "version": "10.0"
+        }
+      }
+    }
+  ],
+  "total": 2,
+  "page": 1,
+  "perPage": 50
+}
