@@ -124,6 +124,7 @@ def config_set(
     ca_cert: Annotated[Optional[str], typer.Option(help="Path to CA certificate bundle")] = None,
     no_verify_ssl: Annotated[bool, typer.Option("--no-verify-ssl", help="Disable TLS verification")] = False,
     require_comment: Annotated[Optional[bool], typer.Option("--require-comment/--no-require-comment", help="Require a comment/ticket reference on every action")] = None,
+    persist_history: Annotated[Optional[bool], typer.Option("--persist-history/--no-persist-history", help="Save console/shell history to ~/.config/edops/ across sessions")] = None,
 ):
     """Set connection configuration (stored in ~/.config/edops/config.json)."""
     cfg = load_config()
@@ -143,6 +144,8 @@ def config_set(
         cfg.verify_ssl = False
     if require_comment is not None:
         cfg.require_comment = require_comment
+    if persist_history is not None:
+        cfg.persist_history = persist_history
     save_config(cfg)
     out.print("[green]Configuration saved.[/green]")
 
@@ -163,6 +166,7 @@ def config_show():
     t.add_row("verify_ssl", str(cfg.verify_ssl))
     t.add_row("ca_cert", cfg.ca_cert or "[dim]not set[/dim]")
     t.add_row("require_comment", "[green]yes[/green]" if cfg.require_comment else "[yellow]no[/yellow]")
+    t.add_row("persist_history", "[green]yes[/green]" if cfg.persist_history else "[yellow]no[/yellow]")
     out.print(t)
 
 
@@ -937,12 +941,16 @@ def _build_fleet_kuery(term: str) -> Optional[str]:
 @app.command()
 def search(
     query: Annotated[Optional[str], typer.Argument(help="Hostname (prefix), IP, or MAC — omit to list all")] = None,
+    online: Annotated[bool, typer.Option("--online", help="Only show agents with status online")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
 ):
     """Search enrolled Fleet agents by hostname, IP, or MAC address."""
     client = _client()
     try:
-        result = client.search_fleet_agents(kuery=_build_fleet_kuery((query or "").strip()))
+        result = client.search_fleet_agents(
+            kuery=_build_fleet_kuery((query or "").strip()),
+            online_only=online,
+        )
         if as_json:
             typer.echo(json.dumps(result, indent=2))
             return
@@ -1310,15 +1318,19 @@ def shell(
     """
     _require_comment(comment)
     from prompt_toolkit import PromptSession
-    from prompt_toolkit.history import InMemoryHistory
+    from prompt_toolkit.history import FileHistory, InMemoryHistory
+
+    from .config import SHELL_HISTORY_FILE
 
     client = _client()
+    cfg = load_config()
     short = endpoint_id[:8]
 
     out.print(f"\n[bold]Edops Shell[/bold]  [cyan]{endpoint_id}[/cyan]")
     out.print("[dim]Ctrl+D or 'exit' to quit  ·  commands routed via Kibana execute action[/dim]\n")
 
-    session: PromptSession = PromptSession(history=InMemoryHistory())
+    history = FileHistory(str(SHELL_HISTORY_FILE)) if cfg.persist_history else InMemoryHistory()
+    session: PromptSession = PromptSession(history=history)
     prompt_str = f"[{short}]> "
     interrupt_count = 0
 
@@ -1487,7 +1499,7 @@ def console(
         help="Ticket / case reference attached to every API call (e.g. INC-1234)"
     )] = None,
 ):
-    """Interactive Elastic Defend console targeting a single endpoint.
+    """Interactive Elastic Defend >_ Respond console targeting a single endpoint.
 
     Every response action in this session runs against the same endpoint.
     Set --comment to a ticket number (e.g. INC-1234) so every API call is
@@ -1498,9 +1510,12 @@ def console(
     """
     _require_comment(comment)
     from prompt_toolkit import PromptSession
-    from prompt_toolkit.history import InMemoryHistory
+    from prompt_toolkit.history import FileHistory, InMemoryHistory
+
+    from .config import CONSOLE_HISTORY_FILE
 
     client = _client()
+    cfg = load_config()
 
     # Resolve endpoint details for the header
     short_id = endpoint_id[:8]
@@ -1529,7 +1544,7 @@ def console(
     session_comment: Optional[str] = comment
 
     prompt_session: PromptSession = PromptSession(
-        history=InMemoryHistory(),
+        history=FileHistory(str(CONSOLE_HISTORY_FILE)) if cfg.persist_history else InMemoryHistory(),
         completer=_ConsoleCompleter(),
         complete_while_typing=True,
     )
@@ -1870,9 +1885,13 @@ def console(
         # ── shell ─────────────────────────────────────────────────────────────
         elif cmd == "shell":
             from prompt_toolkit import PromptSession
-            from prompt_toolkit.history import InMemoryHistory
+            from prompt_toolkit.history import FileHistory, InMemoryHistory
 
-            shell_session: PromptSession = PromptSession(history=InMemoryHistory())
+            from .config import SHELL_HISTORY_FILE
+
+            shell_session: PromptSession = PromptSession(
+                history=FileHistory(str(SHELL_HISTORY_FILE)) if cfg.persist_history else InMemoryHistory()
+            )
             shell_prompt = f"[{hostname}/shell]$ "
             out.print("[dim]Entering shell — Ctrl+D or 'exit' to return to console.[/dim]")
             shell_int = 0
@@ -1925,6 +1944,12 @@ def console(
 
     out.print("\n[dim]Console session ended.[/dim]")
 
+
+# Pin commands to the top of the help listing in reverse desired order.
+for _name in reversed(["config", "search", "metadata", "console"]):
+    _cmd = next(c for c in app.registered_commands if (c.name or getattr(c.callback, "__name__", None)) == _name)
+    app.registered_commands.remove(_cmd)
+    app.registered_commands.insert(0, _cmd)
 
 if __name__ == "__main__":
     app()
