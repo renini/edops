@@ -47,6 +47,10 @@ out = Console()
 err = Console(stderr=True)
 
 _verbose: bool = False
+_global_url: Optional[str] = None
+_global_api_key: Optional[str] = None
+_global_username: Optional[str] = None
+_global_password: Optional[str] = None
 
 
 def _ts() -> str:
@@ -72,14 +76,52 @@ def _global_options(
         Optional[bool],
         typer.Option("--version", callback=_version_callback, is_eager=True, help="Show version and exit."),
     ] = None,
+    url: Annotated[
+        Optional[str],
+        typer.Option("--url", help="Kibana URL — overrides config, .env, and environment variables."),
+    ] = None,
+    api_key: Annotated[
+        Optional[str],
+        typer.Option("--api-key", help="API key — overrides config. Omit value to be prompted.", prompt="API key", hide_input=True, prompt_required=False),
+    ] = None,
+    username: Annotated[
+        Optional[str],
+        typer.Option("--username", help="Username for basic auth — overrides config."),
+    ] = None,
+    password: Annotated[
+        Optional[str],
+        typer.Option("--password", help="Password for basic auth — overrides config. Omit value to be prompted.", prompt="Password", hide_input=True, prompt_required=False),
+    ] = None,
 ) -> None:
-    global _verbose
-    _verbose = verbose
+    global _verbose, _global_url, _global_api_key, _global_username, _global_password
+    _verbose  = verbose
+    _global_url      = url
+    _global_api_key  = api_key
+    _global_username = username
+    _global_password = password
 
 
 def _client() -> KibanaClient:
+    cfg = load_config()
+
+    if _global_url      is not None: cfg.url      = _global_url
+    if _global_api_key  is not None: cfg.api_key  = _global_api_key
+    if _global_username is not None: cfg.username = _global_username
+    if _global_password is not None: cfg.password = _global_password
+
+    if not cfg.url:
+        cfg.url = typer.prompt("Kibana URL")
+
+    if not cfg.api_key and not (cfg.username and cfg.password):
+        if typer.confirm("Authenticate with API key?", default=True):
+            cfg.api_key = typer.prompt("API key", hide_input=True)
+        else:
+            if not cfg.username:
+                cfg.username = typer.prompt("Username")
+            cfg.password = typer.prompt("Password", hide_input=True)
+
     try:
-        return KibanaClient(load_config(), verbose=_verbose)
+        return KibanaClient(cfg, verbose=_verbose)
     except EdopsError as exc:
         err.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)

@@ -262,3 +262,87 @@ def test_connect_error_raises_edr_error(kibana_client):
     respx.get(_url("/api/status")).mock(side_effect=httpx.ConnectError("refused"))
     with pytest.raises(EdopsError, match="Cannot connect"):
         kibana_client.get_kibana_status()
+
+
+# ── session-view ──────────────────────────────────────────────────────────────
+
+ALERT_DOC_ID = "cccc0001-0000-0000-0000-cccccccccc01"
+
+
+@respx.mock
+def test_get_alert_by_id(kibana_client):
+    payload = load_fixture("session_alert.json")
+    respx.post(_url("/api/detection_engine/signals/search")).mock(
+        return_value=httpx.Response(200, json={"hits": {"hits": [payload]}})
+    )
+
+    result = kibana_client.get_alert_by_id(ALERT_DOC_ID)
+
+    assert result["_id"] == ALERT_DOC_ID
+    src = result["_source"]
+    assert src["process"]["entry_leader"]["entity_id"] == "entry-leader-id-0001"
+    assert src["kibana"]["alert"]["rule"]["name"] == "Malware Prevention Alert"
+
+    body = json.loads(respx.calls.last.request.content)
+    assert body["query"]["ids"]["values"] == [ALERT_DOC_ID]
+    assert body["size"] == 1
+
+
+@respx.mock
+def test_get_alert_by_id_not_found(kibana_client):
+    from edops.client import EdopsError
+
+    respx.post(_url("/api/detection_engine/signals/search")).mock(
+        return_value=httpx.Response(200, json={"hits": {"hits": []}})
+    )
+    with pytest.raises(EdopsError, match="Alert not found"):
+        kibana_client.get_alert_by_id("nonexistent-id")
+
+
+@respx.mock
+def test_session_process_events(kibana_client):
+    payload = load_fixture("session_process_events.json")
+    respx.get(_url("/internal/session_view/process_events")).mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+
+    events = kibana_client.session_process_events("entry-leader-id-0001", "2026-04-24T02:14:16.160Z", "logs-endpoint.events.process-*")
+
+    assert len(events) == 3
+    entity_ids = [e["_source"]["process"]["entity_id"] for e in events]
+    assert "entry-leader-id-0001" in entity_ids
+    assert "proc-entity-id-0001" in entity_ids
+
+
+@respx.mock
+def test_session_process_events_pagination(kibana_client):
+    page1 = {"events": [{"_source": {"process": {"entity_id": "e1"}}}], "cursor": "tok-page2"}
+    page2 = {"events": [{"_source": {"process": {"entity_id": "e2"}}}]}
+    respx.get(_url("/internal/session_view/process_events")).mock(
+        side_effect=[
+            httpx.Response(200, json=page1),
+            httpx.Response(200, json=page2),
+        ]
+    )
+
+    events = kibana_client.session_process_events("eid", "2026-01-01T00:00:00Z", "logs-*")
+
+    assert len(events) == 2
+    assert events[0]["_source"]["process"]["entity_id"] == "e1"
+    assert events[1]["_source"]["process"]["entity_id"] == "e2"
+    second_call_params = respx.calls[1].request.url.params
+    assert second_call_params["cursor"] == "tok-page2"
+
+
+@respx.mock
+def test_session_io_events(kibana_client):
+    payload = load_fixture("session_io_events.json")
+    respx.get(_url("/internal/session_view/io_events")).mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+
+    events = kibana_client.session_io_events("entry-leader-id-0001", "2026-04-24T02:14:16.160Z", "logs-endpoint.events.process-*")
+
+    assert len(events) == 2
+    texts = [e["_source"]["process"]["io"]["text"] for e in events]
+    assert any("analyst@" in t for t in texts)
