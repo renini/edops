@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
 from pathlib import Path
 from typing import Annotated, Optional
@@ -22,6 +22,7 @@ except PackageNotFoundError:
 
 import typer
 from rich.console import Console
+from rich.markup import escape as markup_escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -122,8 +123,19 @@ def _print_action(data: dict, as_json: bool) -> None:
 
 
 def _handle(exc: EdopsError) -> None:
-    err.print(f"[red]Error:[/red] {exc}")
+    err.print(f"[red]Error:[/red] {markup_escape(str(exc))}")
     raise typer.Exit(1)
+
+
+def _parse_since(since: str) -> str:
+    """Parse '24h', '7d', '30m' → UTC ISO-8601 timestamp string."""
+    m = re.match(r'^(\d+)([mhd])$', since.strip().lower())
+    if not m:
+        err.print(f"[red]Error:[/red] invalid --since value {since!r} — use e.g. 24h, 7d, 30m")
+        raise typer.Exit(1)
+    n, unit = int(m.group(1)), m.group(2)
+    delta = timedelta(seconds={'m': 60, 'h': 3600, 'd': 86400}[unit] * n)
+    return (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _require_comment(comment: Optional[str]) -> None:
@@ -417,16 +429,18 @@ def _print_alerts(result: dict, title: str, as_json: bool, base_url: str = "") -
         out.print("[yellow]No alerts found.[/yellow]")
         return
     t = Table(title=f"{title}  (total: {total}) @ {_ts()}", title_justify="left")
+    t.add_column(Text("#", justify="right"), style="dim", no_wrap=True)
     t.add_column(Text("Time", justify="left"), no_wrap=True)
     t.add_column(Text("Severity", justify="left"), no_wrap=True)
     t.add_column(Text("Rule", justify="left"), max_width=40)
     t.add_column(Text("Reason", justify="left"), max_width=60)
     t.add_column(Text("Status", justify="left"), no_wrap=True)
     t.add_column(Text("Indicator", justify="left"))
-    t.add_column(Text("Alert ID", justify="left"), style="dim", no_wrap=True)
-    for hit in hits:
+    full_ids: list[tuple[int, str]] = []
+    for row_num, hit in enumerate(hits, 1):
         src      = hit.get("_source", {})
         alert_id = hit.get("_id", "")
+        full_ids.append((row_num, alert_id))
 
         ts       = (_af(src, "@timestamp"))[:19].replace("T", " ")
         severity = (
@@ -444,7 +458,6 @@ def _print_alerts(result: dict, title: str, as_json: bool, base_url: str = "") -
             or "open"
         )
 
-        # Build a compact indicator from whichever artefact is present
         proc   = _af(src, "process", "name")
         fname  = _af(src, "file", "name")
         src_ip = _af(src, "source", "ip")
@@ -469,19 +482,24 @@ def _print_alerts(result: dict, title: str, as_json: bool, base_url: str = "") -
             index     = hit.get("_index", "")
             timestamp = _af(src, "@timestamp") or ""
             url       = f"{base_url}/app/security/alerts/redirect/{alert_id}?{urlencode({'index': index, 'timestamp': timestamp})}"
-            id_cell   = Text(alert_id[:8] + ("…" if len(alert_id) > 8 else ""), style=f"link {url}")
+            num_cell  = Text(str(row_num), style=f"link {url}")
         else:
-            id_cell = Text(alert_id[:8] + ("…" if len(alert_id) > 8 else ""))
+            num_cell = Text(str(row_num))
         t.add_row(
+            num_cell,
             ts,
             f"[{sc}]{severity}[/{sc}]",
             rule,
             Text(reason),
             f"[{stc}]{status}[/{stc}]",
             indicator,
-            id_cell,
         )
     out.print(t)
+    if base_url:
+        out.print("[dim]Tip: # is a clickable link to the alert in Kibana[/dim]")
+    out.print("[dim]Alert IDs:[/dim]")
+    for n, aid in full_ids:
+        out.print(f"  [dim][{n}][/dim]  {aid}")
 
 
 def _print_osquery_results(result: dict, as_json: bool, action_id: str = "") -> None:
@@ -604,7 +622,10 @@ def _save_file_output(
         if prefix:
             file_name = f"{prefix}_{file_name}"
 
-    out_path = Path(output_dir).resolve() / file_name
+    base = Path(output_dir).resolve()
+    out_path = (base / file_name).resolve()
+    if not out_path.is_relative_to(base):
+        raise EdopsError(f"Refusing to write outside output directory: {out_path}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out.status(f"Downloading {file_name} ..."):
         data_bytes = client.download_file(action_id, file_id)
@@ -1301,6 +1322,169 @@ def console(
     out.print("\n[dim]Console session ended.[/dim]")
 
 
+# ── sessionview ────────────────────────────────────────────────────────────────
+
+
+def _print_session_view(
+    proc_events: list[dict],
+    io_events: list[dict],
+    alerted_entity_id: str,
+    alert_id: str,
+    rule_name: str,
+    alert_ts: str,
+    alert_url: str = "",
+) -> None:
+    # Build node map: entity_id → node dict
+    nodes: dict[str, dict] = {}
+    order: list[str] = []  # insertion order for stable rendering
+
+    for event in proc_events:
+        src  = event.get("_source", event)
+        proc = src.get("process", {})
+        eid  = proc.get("entity_id", "")
+        if not eid:
+            continue
+        action = src.get("event", {}).get("action", "")
+        if eid not in nodes:
+            nodes[eid] = {
+                "entity_id": eid,
+                "pid":        proc.get("pid", ""),
+                "name":       proc.get("name", ""),
+                "executable": proc.get("executable", ""),
+                "args":       proc.get("args", []),
+                "user":       proc.get("user", {}).get("name", ""),
+                "parent_eid": proc.get("parent", {}).get("entity_id", ""),
+                "children":   [],
+                "io":         [],
+            }
+            order.append(eid)
+        elif action == "exec":
+            n = nodes[eid]
+            n["executable"] = proc.get("executable", n["executable"])
+            n["args"]       = proc.get("args",       n["args"])
+            n["name"]       = proc.get("name",       n["name"])
+
+    for eid in order:
+        parent_eid = nodes[eid]["parent_eid"]
+        if parent_eid and parent_eid in nodes and parent_eid != eid:
+            nodes[parent_eid]["children"].append(eid)
+
+    for event in io_events:
+        src  = event.get("_source", event)
+        eid  = src.get("process", {}).get("entity_id", "")
+        text = _af(src, "process", "io", "text")
+        if text and eid in nodes:
+            nodes[eid]["io"].append(text)
+
+    roots = [eid for eid in order
+             if not nodes[eid]["parent_eid"] or nodes[eid]["parent_eid"] not in nodes]
+
+    ts_display = alert_ts[:19].replace("T", " ") if alert_ts else ""
+    out.print(f"\n[bold]Session View[/bold]  [dim]{alert_id[:22]}…[/dim]  {ts_display}")
+    if rule_name:
+        out.print(f"[dim]Rule: {rule_name}[/dim]")
+    if alert_url:
+        out.print(Text(f"Alert: {alert_url}", style=f"dim link {alert_url}"))
+    out.print("")
+
+    # ── process tree ───────────────────────────────────────────────────────────
+    out.print("[bold cyan]Process Tree[/bold cyan]")
+
+    def _node_label(eid: str) -> Text:
+        n   = nodes[eid]
+        exe = n["executable"] or n["name"] or eid
+        cmd = " ".join(n["args"]) if n["args"] else exe
+        lbl = Text()
+        if n["user"]:
+            lbl.append(f"{n['user']}  ", style="dim")
+        is_alerted = eid == alerted_entity_id
+        lbl.append(cmd, style="bold red" if is_alerted else "")
+        if n["pid"]:
+            lbl.append(f"  ({n['pid']})", style="dim")
+        if is_alerted:
+            lbl.append("  ◄ alerted", style="red")
+        if nodes[eid]["io"]:
+            lbl.append("  [I/O]", style="dim cyan")
+        return lbl
+
+    def _build_tree(eid: str, rich_node: Tree) -> None:
+        for child_eid in nodes[eid]["children"]:
+            child_node = rich_node.add(_node_label(child_eid))
+            _build_tree(child_eid, child_node)
+
+    for root_eid in roots:
+        root_tree = Tree(_node_label(root_eid))
+        _build_tree(root_eid, root_tree)
+        out.print(root_tree)
+
+    # ── terminal I/O ───────────────────────────────────────────────────────────
+    io_nodes = [eid for eid in order if nodes[eid]["io"]]
+    if io_nodes:
+        out.print("")
+        out.print("[bold cyan]Terminal I/O[/bold cyan]")
+        for eid in io_nodes:
+            n   = nodes[eid]
+            exe = n["executable"] or n["name"] or eid
+            is_alerted = eid == alerted_entity_id
+            header = Text()
+            header.append(exe, style="bold red" if is_alerted else "bold")
+            header.append(f"  PID {n['pid']}", style="dim")
+            out.print(Panel(Text("".join(n["io"])), title=header, title_align="left",
+                            border_style="red" if is_alerted else "dim"))
+
+
+@app.command()
+def sessionview(
+    alert_id: Annotated[str, typer.Argument(help="Alert document ID (_id)")],
+    index:    Annotated[str, typer.Option(help="Process events index")] = "logs-endpoint.events.process-*",
+    as_json:  Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+):
+    """Show Session View for an alert: process tree and captured terminal I/O."""
+    client = _client()
+    try:
+        with out.status("Fetching alert..."):
+            alert_hit = client.get_alert_by_id(alert_id)
+    except EdopsError as exc:
+        _handle(exc)
+
+    src               = alert_hit.get("_source", {})
+    session_entity_id = _af(src, "process", "entry_leader", "entity_id")
+    if not session_entity_id:
+        err.print("[red]Error:[/red] alert has no process.entry_leader.entity_id — not a process alert")
+        raise typer.Exit(1)
+
+    alerted_entity_id  = _af(src, "process", "entity_id") or ""
+    alert_ts           = _af(src, "@timestamp") or ""
+    session_start_time = _af(src, "process", "entry_leader", "start") or alert_ts
+    rule_name          = (
+        _af(src, "kibana", "alert", "rule", "name")
+        or _af(src, "signal", "rule", "name")
+        or ""
+    )
+
+    base_url  = load_config().url.rstrip("/")
+    alert_idx = alert_hit.get("_index", "")
+    alert_url = (
+        f"{base_url}/app/security/alerts/redirect/{alert_id}"
+        f"?{urlencode({'index': alert_idx, 'timestamp': alert_ts})}"
+        if base_url else ""
+    )
+
+    try:
+        with out.status("Fetching process events..."):
+            proc_events = client.session_process_events(session_entity_id, session_start_time, index)
+        with out.status("Fetching I/O events..."):
+            io_events = client.session_io_events(session_entity_id, session_start_time, index)
+    except EdopsError as exc:
+        _handle(exc)
+
+    if as_json:
+        typer.echo(json.dumps({"process_events": proc_events, "io_events": io_events}, indent=2))
+        return
+
+    _print_session_view(proc_events, io_events, alerted_entity_id, alert_id, rule_name, alert_ts, alert_url)
+
+
 # ── processes ──────────────────────────────────────────────────────────────────
 
 
@@ -1933,18 +2117,23 @@ def status(
 
 @app.command()
 def alerts(
-    endpoint_id: Annotated[str, typer.Argument(help="Endpoint agent ID")],
-    status: Annotated[Optional[str], typer.Option(help="Filter by status: open, acknowledged, closed")] = None,
-    page: Annotated[int, typer.Option(help="Page number")] = 1,
+    endpoint_id: Annotated[Optional[str], typer.Argument(help="Endpoint agent ID - omit to query all alerts")] = None,
+    status:    Annotated[Optional[str], typer.Option(help="Filter by status: open, acknowledged, closed")] = None,
+    since:     Annotated[Optional[str], typer.Option(help="Time window, e.g. 24h, 7d, 30m (default 24h when no endpoint given)")] = None,
+    page:      Annotated[int, typer.Option(help="Page number")] = 1,
     page_size: Annotated[int, typer.Option(help="Results per page")] = 20,
-    as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+    as_json:   Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
 ):
-    """List security detection alerts for an endpoint."""
-    cfg    = load_config()
-    client = _client()
+    """List security detection alerts, optionally filtered to a specific endpoint."""
+    if endpoint_id is None and since is None:
+        since = "24h"
+    since_ts = _parse_since(since) if since else None
+    title    = f"Alerts — {endpoint_id}" if endpoint_id else f"Alerts — all endpoints ({since or 'all time'})"
+    cfg      = load_config()
+    client   = _client()
     try:
-        result = client.search_alerts(endpoint_id, page=page, page_size=page_size, status=status)
-        _print_alerts(result, f"Alerts — {endpoint_id}", as_json, base_url=cfg.url)
+        result = client.search_alerts(endpoint_id, page=page, page_size=page_size, status=status, since=since_ts)
+        _print_alerts(result, title, as_json, base_url=cfg.url)
     except EdopsError as exc:
         _handle(exc)
 
@@ -1957,9 +2146,9 @@ app.add_typer(config_app, name="config")
 @config_app.command("set")
 def config_set(
     url: Annotated[Optional[str], typer.Option(help="Kibana URL, e.g. https://kibana:5601")] = None,
-    api_key: Annotated[Optional[str], typer.Option(help="API key (base64 id:key)")] = None,
+    api_key: Annotated[Optional[str], typer.Option(help="API key (base64 id:key); use flag without value to be prompted", prompt="API key", hide_input=True, prompt_required=False)] = None,
     username: Annotated[Optional[str], typer.Option(help="Username for basic auth")] = None,
-    password: Annotated[Optional[str], typer.Option(help="Password for basic auth")] = None,
+    password: Annotated[Optional[str], typer.Option(help="Password for basic auth; use flag without value to be prompted", prompt="Password", hide_input=True, prompt_required=False)] = None,
     space_id: Annotated[Optional[str], typer.Option(help="Kibana space ID")] = None,
     ca_cert: Annotated[Optional[str], typer.Option(help="Path to CA certificate bundle")] = None,
     no_verify_ssl: Annotated[bool, typer.Option("--no-verify-ssl", help="Disable TLS verification")] = False,

@@ -53,12 +53,17 @@ class KibanaClient:
 
     def _req(self, method: str, api: str, **kw: Any) -> dict:
         url = self._base + self._path(api)
+        if api.startswith("/internal/"):
+            kw["headers"] = {**kw.get("headers", {}), "x-elastic-internal-origin": "Kibana"}
         if self._verbose:
             print(f"  → {method} {url}")
             if "params" in kw:
                 print(f"    params: {kw['params']}")
             if "json" in kw:
                 print(f"    body:   {json.dumps(kw['json'])}")
+            if "headers" in kw:
+                safe = {k: ("***" if k.lower() == "authorization" else v) for k, v in kw["headers"].items()}
+                print(f"    headers: {safe}")
         try:
             resp = self._http.request(method, url, **kw)
         except httpx.ConnectError as exc:
@@ -134,10 +139,10 @@ class KibanaClient:
             raise EdopsError(f"HTTP {resp.status_code}: {msg}")
         return resp.json()
 
+    # ── endpoint metadata ─────────────────────────────────────────────────────
+
     def get_kibana_status(self) -> dict:
         return self._req("GET", "/api/status")
-
-    # ── endpoint metadata ─────────────────────────────────────────────────────
 
     def get_endpoint_metadata(self, endpoint_id: str) -> dict:
         return self._req("GET", f"/api/endpoint/metadata/{endpoint_id}")
@@ -155,16 +160,20 @@ class KibanaClient:
 
     def search_fleet_agents(
         self,
-        kuery: str,
+        kuery: Optional[str],
         page: int = 1,
         page_size: int = 50,
+        online_only: bool = False,
     ) -> dict:
         params: dict[str, Any] = {
             "page": page,
             "perPage": page_size,
-            "showInactive": "true",
-            "kuery": kuery,
+            "showInactive": "false" if online_only else "true",
         }
+        if online_only:
+            kuery = f"(status:online AND {kuery})" if kuery else "status:online"
+        if kuery:
+            params["kuery"] = kuery
         return self._req("GET", "/api/fleet/agents", params=params)
 
     # ── action status & results ───────────────────────────────────────────────
@@ -277,21 +286,77 @@ class KibanaClient:
 
     def search_alerts(
         self,
-        endpoint_id: str,
+        endpoint_id: Optional[str] = None,
         page: int = 1,
         page_size: int = 20,
         status: Optional[str] = None,
+        since: Optional[str] = None,
     ) -> dict:
-        filters: list[Any] = [{"term": {"agent.id": endpoint_id}}]
+        filters: list[Any] = []
+        if endpoint_id:
+            filters.append({"term": {"agent.id": endpoint_id}})
         if status:
             filters.append({"term": {"kibana.alert.workflow_status": status}})
+        if since:
+            filters.append({"range": {"@timestamp": {"gte": since}}})
         body: dict[str, Any] = {
-            "query": {"bool": {"filter": filters}},
+            "query": {"bool": {"filter": filters}} if filters else {"match_all": {}},
             "from": (page - 1) * page_size,
             "size": page_size,
             "sort": [{"@timestamp": {"order": "desc"}}],
         }
         return self._req("POST", "/api/detection_engine/signals/search", json=body)
+
+    def get_alert_by_id(self, alert_id: str) -> dict:
+        body = {"query": {"ids": {"values": [alert_id]}}, "size": 1}
+        result = self._req("POST", "/api/detection_engine/signals/search", json=body)
+        hits = result.get("hits", {}).get("hits", [])
+        if not hits:
+            raise EdopsError(f"Alert not found: {alert_id}")
+        return hits[0]
+
+    def session_process_events(self, session_entity_id: str, session_start_time: str, index: str) -> list[dict]:
+        events: list[dict] = []
+        cursor: Optional[str] = None
+        while True:
+            params: dict[str, Any] = {
+                "index": index,
+                "sessionEntityId": session_entity_id,
+                "sessionStartTime": session_start_time,
+                "forward": "true",
+            }
+            if cursor:
+                params["cursor"] = cursor
+            data = self._req("GET", "/internal/session_view/process_events", params=params)
+            batch = data.get("events", [])
+            if not batch:
+                break
+            events.extend(batch)
+            cursor = data.get("cursor")
+            if not cursor:
+                break
+        return events
+
+    def session_io_events(self, session_entity_id: str, session_start_time: str, index: str) -> list[dict]:
+        events: list[dict] = []
+        cursor: Optional[str] = None
+        while True:
+            params: dict[str, Any] = {
+                "index": index,
+                "sessionEntityId": session_entity_id,
+                "sessionStartTime": session_start_time,
+            }
+            if cursor:
+                params["cursor"] = cursor
+            data = self._req("GET", "/internal/session_view/io_events", params=params)
+            batch = data.get("events", [])
+            if not batch:
+                break
+            events.extend(batch)
+            cursor = data.get("cursor")
+            if not cursor:
+                break
+        return events
 
     def download_file(self, action_id: str, file_id: str) -> bytes:
         """Download a file result (zip, password: 'elastic')."""
