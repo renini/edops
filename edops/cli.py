@@ -1322,169 +1322,6 @@ def console(
     out.print("\n[dim]Console session ended.[/dim]")
 
 
-# ── sessionview ────────────────────────────────────────────────────────────────
-
-
-def _print_session_view(
-    proc_events: list[dict],
-    io_events: list[dict],
-    alerted_entity_id: str,
-    alert_id: str,
-    rule_name: str,
-    alert_ts: str,
-    alert_url: str = "",
-) -> None:
-    # Build node map: entity_id → node dict
-    nodes: dict[str, dict] = {}
-    order: list[str] = []  # insertion order for stable rendering
-
-    for event in proc_events:
-        src  = event.get("_source", event)
-        proc = src.get("process", {})
-        eid  = proc.get("entity_id", "")
-        if not eid:
-            continue
-        action = src.get("event", {}).get("action", "")
-        if eid not in nodes:
-            nodes[eid] = {
-                "entity_id": eid,
-                "pid":        proc.get("pid", ""),
-                "name":       proc.get("name", ""),
-                "executable": proc.get("executable", ""),
-                "args":       proc.get("args", []),
-                "user":       proc.get("user", {}).get("name", ""),
-                "parent_eid": proc.get("parent", {}).get("entity_id", ""),
-                "children":   [],
-                "io":         [],
-            }
-            order.append(eid)
-        elif action == "exec":
-            n = nodes[eid]
-            n["executable"] = proc.get("executable", n["executable"])
-            n["args"]       = proc.get("args",       n["args"])
-            n["name"]       = proc.get("name",       n["name"])
-
-    for eid in order:
-        parent_eid = nodes[eid]["parent_eid"]
-        if parent_eid and parent_eid in nodes and parent_eid != eid:
-            nodes[parent_eid]["children"].append(eid)
-
-    for event in io_events:
-        src  = event.get("_source", event)
-        eid  = src.get("process", {}).get("entity_id", "")
-        text = _af(src, "process", "io", "text")
-        if text and eid in nodes:
-            nodes[eid]["io"].append(text)
-
-    roots = [eid for eid in order
-             if not nodes[eid]["parent_eid"] or nodes[eid]["parent_eid"] not in nodes]
-
-    ts_display = alert_ts[:19].replace("T", " ") if alert_ts else ""
-    out.print(f"\n[bold]Session View[/bold]  [dim]{alert_id[:22]}…[/dim]  {ts_display}")
-    if rule_name:
-        out.print(f"[dim]Rule: {rule_name}[/dim]")
-    if alert_url:
-        out.print(Text(f"Alert: {alert_url}", style=f"dim link {alert_url}"))
-    out.print("")
-
-    # ── process tree ───────────────────────────────────────────────────────────
-    out.print("[bold cyan]Process Tree[/bold cyan]")
-
-    def _node_label(eid: str) -> Text:
-        n   = nodes[eid]
-        exe = n["executable"] or n["name"] or eid
-        cmd = " ".join(n["args"]) if n["args"] else exe
-        lbl = Text()
-        if n["user"]:
-            lbl.append(f"{n['user']}  ", style="dim")
-        is_alerted = eid == alerted_entity_id
-        lbl.append(cmd, style="bold red" if is_alerted else "")
-        if n["pid"]:
-            lbl.append(f"  ({n['pid']})", style="dim")
-        if is_alerted:
-            lbl.append("  ◄ alerted", style="red")
-        if nodes[eid]["io"]:
-            lbl.append("  [I/O]", style="dim cyan")
-        return lbl
-
-    def _build_tree(eid: str, rich_node: Tree) -> None:
-        for child_eid in nodes[eid]["children"]:
-            child_node = rich_node.add(_node_label(child_eid))
-            _build_tree(child_eid, child_node)
-
-    for root_eid in roots:
-        root_tree = Tree(_node_label(root_eid))
-        _build_tree(root_eid, root_tree)
-        out.print(root_tree)
-
-    # ── terminal I/O ───────────────────────────────────────────────────────────
-    io_nodes = [eid for eid in order if nodes[eid]["io"]]
-    if io_nodes:
-        out.print("")
-        out.print("[bold cyan]Terminal I/O[/bold cyan]")
-        for eid in io_nodes:
-            n   = nodes[eid]
-            exe = n["executable"] or n["name"] or eid
-            is_alerted = eid == alerted_entity_id
-            header = Text()
-            header.append(exe, style="bold red" if is_alerted else "bold")
-            header.append(f"  PID {n['pid']}", style="dim")
-            out.print(Panel(Text("".join(n["io"])), title=header, title_align="left",
-                            border_style="red" if is_alerted else "dim"))
-
-
-@app.command()
-def sessionview(
-    alert_id: Annotated[str, typer.Argument(help="Alert document ID (_id)")],
-    index:    Annotated[str, typer.Option(help="Process events index")] = "logs-endpoint.events.process-*",
-    as_json:  Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
-):
-    """Show Session View for an alert: process tree and captured terminal I/O."""
-    client = _client()
-    try:
-        with out.status("Fetching alert..."):
-            alert_hit = client.get_alert_by_id(alert_id)
-    except EdopsError as exc:
-        _handle(exc)
-
-    src               = alert_hit.get("_source", {})
-    session_entity_id = _af(src, "process", "entry_leader", "entity_id")
-    if not session_entity_id:
-        err.print("[red]Error:[/red] alert has no process.entry_leader.entity_id — not a process alert")
-        raise typer.Exit(1)
-
-    alerted_entity_id  = _af(src, "process", "entity_id") or ""
-    alert_ts           = _af(src, "@timestamp") or ""
-    session_start_time = _af(src, "process", "entry_leader", "start") or alert_ts
-    rule_name          = (
-        _af(src, "kibana", "alert", "rule", "name")
-        or _af(src, "signal", "rule", "name")
-        or ""
-    )
-
-    base_url  = load_config().url.rstrip("/")
-    alert_idx = alert_hit.get("_index", "")
-    alert_url = (
-        f"{base_url}/app/security/alerts/redirect/{alert_id}"
-        f"?{urlencode({'index': alert_idx, 'timestamp': alert_ts})}"
-        if base_url else ""
-    )
-
-    try:
-        with out.status("Fetching process events..."):
-            proc_events = client.session_process_events(session_entity_id, session_start_time, index)
-        with out.status("Fetching I/O events..."):
-            io_events = client.session_io_events(session_entity_id, session_start_time, index)
-    except EdopsError as exc:
-        _handle(exc)
-
-    if as_json:
-        typer.echo(json.dumps({"process_events": proc_events, "io_events": io_events}, indent=2))
-        return
-
-    _print_session_view(proc_events, io_events, alerted_entity_id, alert_id, rule_name, alert_ts, alert_url)
-
-
 # ── processes ──────────────────────────────────────────────────────────────────
 
 
@@ -2136,6 +1973,169 @@ def alerts(
         _print_alerts(result, title, as_json, base_url=cfg.url)
     except EdopsError as exc:
         _handle(exc)
+
+
+# ── session-view ───────────────────────────────────────────────────────────────
+
+
+def _print_session_view(
+    proc_events: list[dict],
+    io_events: list[dict],
+    alerted_entity_id: str,
+    alert_id: str,
+    rule_name: str,
+    alert_ts: str,
+    alert_url: str = "",
+) -> None:
+    # Build node map: entity_id → node dict
+    nodes: dict[str, dict] = {}
+    order: list[str] = []  # insertion order for stable rendering
+
+    for event in proc_events:
+        src  = event.get("_source", event)
+        proc = src.get("process", {})
+        eid  = proc.get("entity_id", "")
+        if not eid:
+            continue
+        action = src.get("event", {}).get("action", "")
+        if eid not in nodes:
+            nodes[eid] = {
+                "entity_id": eid,
+                "pid":        proc.get("pid", ""),
+                "name":       proc.get("name", ""),
+                "executable": proc.get("executable", ""),
+                "args":       proc.get("args", []),
+                "user":       proc.get("user", {}).get("name", ""),
+                "parent_eid": proc.get("parent", {}).get("entity_id", ""),
+                "children":   [],
+                "io":         [],
+            }
+            order.append(eid)
+        elif action == "exec":
+            n = nodes[eid]
+            n["executable"] = proc.get("executable", n["executable"])
+            n["args"]       = proc.get("args",       n["args"])
+            n["name"]       = proc.get("name",       n["name"])
+
+    for eid in order:
+        parent_eid = nodes[eid]["parent_eid"]
+        if parent_eid and parent_eid in nodes and parent_eid != eid:
+            nodes[parent_eid]["children"].append(eid)
+
+    for event in io_events:
+        src  = event.get("_source", event)
+        eid  = src.get("process", {}).get("entity_id", "")
+        text = _af(src, "process", "io", "text")
+        if text and eid in nodes:
+            nodes[eid]["io"].append(text)
+
+    roots = [eid for eid in order
+             if not nodes[eid]["parent_eid"] or nodes[eid]["parent_eid"] not in nodes]
+
+    ts_display = alert_ts[:19].replace("T", " ") if alert_ts else ""
+    out.print(f"\n[bold]Session View[/bold]  [dim]{alert_id[:22]}…[/dim]  {ts_display}")
+    if rule_name:
+        out.print(f"[dim]Rule: {rule_name}[/dim]")
+    if alert_url:
+        out.print(Text(f"Alert: {alert_url}", style=f"dim link {alert_url}"))
+    out.print("")
+
+    # ── process tree ───────────────────────────────────────────────────────────
+    out.print("[bold cyan]Process Tree[/bold cyan]")
+
+    def _node_label(eid: str) -> Text:
+        n   = nodes[eid]
+        exe = n["executable"] or n["name"] or eid
+        cmd = " ".join(n["args"]) if n["args"] else exe
+        lbl = Text()
+        if n["user"]:
+            lbl.append(f"{n['user']}  ", style="dim")
+        is_alerted = eid == alerted_entity_id
+        lbl.append(cmd, style="bold red" if is_alerted else "")
+        if n["pid"]:
+            lbl.append(f"  ({n['pid']})", style="dim")
+        if is_alerted:
+            lbl.append("  ◄ alerted", style="red")
+        if nodes[eid]["io"]:
+            lbl.append("  [I/O]", style="dim cyan")
+        return lbl
+
+    def _build_tree(eid: str, rich_node: Tree) -> None:
+        for child_eid in nodes[eid]["children"]:
+            child_node = rich_node.add(_node_label(child_eid))
+            _build_tree(child_eid, child_node)
+
+    for root_eid in roots:
+        root_tree = Tree(_node_label(root_eid))
+        _build_tree(root_eid, root_tree)
+        out.print(root_tree)
+
+    # ── terminal I/O ───────────────────────────────────────────────────────────
+    io_nodes = [eid for eid in order if nodes[eid]["io"]]
+    if io_nodes:
+        out.print("")
+        out.print("[bold cyan]Terminal I/O[/bold cyan]")
+        for eid in io_nodes:
+            n   = nodes[eid]
+            exe = n["executable"] or n["name"] or eid
+            is_alerted = eid == alerted_entity_id
+            header = Text()
+            header.append(exe, style="bold red" if is_alerted else "bold")
+            header.append(f"  PID {n['pid']}", style="dim")
+            out.print(Panel(Text("".join(n["io"])), title=header, title_align="left",
+                            border_style="red" if is_alerted else "dim"))
+
+
+@app.command()
+def session_view(
+    alert_id: Annotated[str, typer.Argument(help="Alert document ID (_id)")],
+    index:    Annotated[str, typer.Option(help="Process events index")] = "logs-endpoint.events.process-*",
+    as_json:  Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+):
+    """Show Session View for an alert: process tree and captured terminal I/O."""
+    client = _client()
+    try:
+        with out.status("Fetching alert..."):
+            alert_hit = client.get_alert_by_id(alert_id)
+    except EdopsError as exc:
+        _handle(exc)
+
+    src               = alert_hit.get("_source", {})
+    session_entity_id = _af(src, "process", "entry_leader", "entity_id")
+    if not session_entity_id:
+        err.print("[red]Error:[/red] alert has no process.entry_leader.entity_id — not a process alert")
+        raise typer.Exit(1)
+
+    alerted_entity_id  = _af(src, "process", "entity_id") or ""
+    alert_ts           = _af(src, "@timestamp") or ""
+    session_start_time = _af(src, "process", "entry_leader", "start") or alert_ts
+    rule_name          = (
+        _af(src, "kibana", "alert", "rule", "name")
+        or _af(src, "signal", "rule", "name")
+        or ""
+    )
+
+    base_url  = load_config().url.rstrip("/")
+    alert_idx = alert_hit.get("_index", "")
+    alert_url = (
+        f"{base_url}/app/security/alerts/redirect/{alert_id}"
+        f"?{urlencode({'index': alert_idx, 'timestamp': alert_ts})}"
+        if base_url else ""
+    )
+
+    try:
+        with out.status("Fetching process events..."):
+            proc_events = client.session_process_events(session_entity_id, session_start_time, index)
+        with out.status("Fetching I/O events..."):
+            io_events = client.session_io_events(session_entity_id, session_start_time, index)
+    except EdopsError as exc:
+        _handle(exc)
+
+    if as_json:
+        typer.echo(json.dumps({"process_events": proc_events, "io_events": io_events}, indent=2))
+        return
+
+    _print_session_view(proc_events, io_events, alerted_entity_id, alert_id, rule_name, alert_ts, alert_url)
 
 
 # ── config ─────────────────────────────────────────────────────────────────────
