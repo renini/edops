@@ -24,6 +24,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape as markup_escape
 from rich.panel import Panel
+from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
@@ -192,7 +193,7 @@ def _require_comment(comment: Optional[str]) -> None:
         raise typer.Exit(1)
 
 
-# ── search ─────────────────────────────────────────────────────────────────────
+# ── agents ─────────────────────────────────────────────────────────────────────
 
 
 def _mac_to_colon(mac: str) -> str:
@@ -227,12 +228,12 @@ def _build_fleet_kuery(term: str) -> Optional[str]:
 
 
 @app.command()
-def search(
+def agents(
     query: Annotated[Optional[str], typer.Argument(help="Hostname (prefix), IP, or MAC — omit to list all")] = None,
     online: Annotated[bool, typer.Option("--online", help="Only show agents with status online")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
 ):
-    """Search agents enrolled in Fleet by hostname, IP, or MAC address."""
+    """List agents enrolled in Fleet, optionally filtered by hostname, IP, or MAC."""
     client = _client()
     try:
         result = client.search_fleet_agents(
@@ -443,6 +444,34 @@ def _print_processes(result: dict, endpoint_id: str, as_json: bool) -> None:
 _SEVERITY_COLORS = {"critical": "red", "high": "bright_red", "medium": "yellow", "low": "cyan"}
 _STATUS_COLORS   = {"open": "red", "acknowledged": "yellow", "closed": "green"}
 
+_ANSI_DANGEROUS = re.compile(
+    r"\x1b(?:"
+    r"\][^\x07\x1b]*(?:\x07|\x1b\\)"   # OSC: clipboard (52), hyperlinks (8), title (0/1/2)
+    r"|P[^\x1b]*(?:\x1b\\|$)"          # DCS
+    r")"
+)
+
+# Sequences that would corrupt the analyst's terminal if replayed
+_ANSI_TUI_CTRL = re.compile(
+    r"\x1b(?:"
+    r"\[\?[\d;]*[hl]"       # DEC private modes: alt screen (?1049h/l), mouse tracking, etc.
+    r"|\[[\d;]*[HfJrKPX]"   # cursor home/abs (H,f), erase display/line (J,K), scroll region (r), delete/erase char (P,X)
+    r"|\[[\d;]*R"           # cursor position report (terminal response — meaningless on replay)
+    r"|\[>[\d;]*c"          # secondary device attribute response
+    r"|\[\?[\d;]*\$y"       # DEC mode status reports
+    r"|[=>]"                # application/normal keypad (ESC= / ESC>)
+    r")"
+)
+
+_ALT_SCREEN_RE = re.compile(r"\x1b\[\?1049h")
+
+# Matches a trailing incomplete CSI/escape sequence at end of a chunk (for cross-chunk stitching)
+_INCOMPLETE_ESC = re.compile(r"\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*)?$")
+
+
+def _sanitize_io(text: str) -> str:
+    return _ANSI_TUI_CTRL.sub("", _ANSI_DANGEROUS.sub("", text))
+
 
 def _af(src: dict, *path: str) -> str:
     """Read a field from an alert _source trying nested-dict access first,
@@ -473,6 +502,7 @@ def _print_alerts(result: dict, title: str, as_json: bool, base_url: str = "") -
     t = Table(title=f"{title}  (total: {total}) @ {_ts()}", title_justify="left")
     t.add_column(Text("#", justify="right"), style="dim", no_wrap=True)
     t.add_column(Text("Time", justify="left"), no_wrap=True)
+    t.add_column(Text("Host", justify="left"), no_wrap=True)
     t.add_column(Text("Severity", justify="left"), no_wrap=True)
     t.add_column(Text("Rule", justify="left"), max_width=40)
     t.add_column(Text("Reason", justify="left"), max_width=60)
@@ -485,6 +515,7 @@ def _print_alerts(result: dict, title: str, as_json: bool, base_url: str = "") -
         full_ids.append((row_num, alert_id))
 
         ts       = (_af(src, "@timestamp"))[:19].replace("T", " ")
+        host     = _af(src, "host", "name") or (_af(src, "agent", "id") or "")[:8]
         severity = (
             _af(src, "kibana", "alert", "severity")
             or _af(src, "signal", "rule", "severity")
@@ -527,15 +558,7 @@ def _print_alerts(result: dict, title: str, as_json: bool, base_url: str = "") -
             num_cell  = Text(str(row_num), style=f"link {url}")
         else:
             num_cell = Text(str(row_num))
-        t.add_row(
-            num_cell,
-            ts,
-            f"[{sc}]{severity}[/{sc}]",
-            rule,
-            Text(reason),
-            f"[{stc}]{status}[/{stc}]",
-            indicator,
-        )
+        t.add_row(num_cell, ts, host, f"[{sc}]{severity}[/{sc}]", rule, Text(reason), f"[{stc}]{status}[/{stc}]", indicator)
     out.print(t)
     if base_url:
         out.print("[dim]Tip: # is a clickable link to the alert in Kibana[/dim]")
@@ -836,6 +859,7 @@ class _ConsoleCompleter:
         "status":          [],
         "actions":         [],
         "alerts":          ["--status"],
+        "session-view":    ["--io", "--all-io", "--speed", "--no-sanitize"],
         "osquery":         ["--query", "--saved-query-id", "--pack-id", "--no-wait"],
         "osquery-results": [],
         "osquery-saved":   [],
@@ -893,6 +917,8 @@ def _console_help() -> None:
         ("status ACTION_ID",                   "Check status of a response action"),
         ("actions",                            "List recent actions for this endpoint"),
         ("alerts [--status open|acknowledged|closed]", "List security detection alerts"),
+        ("session-view ALERT_ID [--io] [--all-io]",     "Show Session View; add --io for I/O playback"),
+        ("  [--speed N] [--no-sanitize]",              "  speed multiplier; --no-sanitize for raw output (prompts terminal reset)"),
         ("osquery --query SQL",                        "Run osquery live query, wait for results"),
         ("osquery --saved-query-id ID",                "Run a saved osquery query"),
         ("osquery-results ACTION_ID",                  "Show results of a previous osquery run"),
@@ -1071,6 +1097,55 @@ def console(
                 _print_alerts(result, f"Alerts — {hostname}", False, base_url=load_config().url)
             except EdopsError as exc:
                 err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "session-view":
+            if not args or args[0].startswith("-"):
+                err.print("[red]Error:[/red] usage: session-view ALERT_ID [--io] [--all-io] [--speed N] [--no-sanitize]")
+            else:
+                sv_alert_id    = args[0]
+                sv_show_io     = "--io" in args
+                sv_all_io      = "--all-io" in args
+                sv_no_sanitize = "--no-sanitize" in args
+                sv_speed_str   = _get_opt(args, "--speed")
+                sv_speed       = float(sv_speed_str) if sv_speed_str else 1.0
+                try:
+                    with out.status("Fetching alert..."):
+                        alert_hit = client.get_alert_by_id(sv_alert_id)
+                    sv_src               = alert_hit.get("_source", {})
+                    sv_session_entity_id = _af(sv_src, "process", "entry_leader", "entity_id")
+                    if not sv_session_entity_id:
+                        has_process = bool(_af(sv_src, "process", "pid") or _af(sv_src, "process", "entity_id"))
+                        if has_process:
+                            err.print(
+                                "[red]Error:[/red] alert has process data but no session leader "
+                                "(process.entry_leader.entity_id is missing).\n"
+                                "Session View may be disabled on this Elastic Agent."
+                            )
+                        else:
+                            err.print("[red]Error:[/red] alert has no process data — Session View requires a process-type alert.")
+                    else:
+                        sv_alerted_entity_id  = _af(sv_src, "process", "entity_id") or ""
+                        sv_alert_ts           = _af(sv_src, "@timestamp") or ""
+                        sv_session_start_time = _af(sv_src, "process", "entry_leader", "start") or sv_alert_ts
+                        sv_rule_name          = (
+                            _af(sv_src, "kibana", "alert", "rule", "name")
+                            or _af(sv_src, "signal", "rule", "name")
+                            or ""
+                        )
+                        sv_base_url  = cfg.url.rstrip("/")
+                        sv_alert_idx = alert_hit.get("_index", "")
+                        sv_alert_url = (
+                            f"{sv_base_url}/app/security/alerts/redirect/{sv_alert_id}"
+                            f"?{urlencode({'index': sv_alert_idx, 'timestamp': sv_alert_ts})}"
+                            if sv_base_url else ""
+                        )
+                        with out.status("Fetching process events..."):
+                            sv_proc = client.session_process_events(sv_session_entity_id, sv_session_start_time, "logs-endpoint.events.process-*")
+                        with out.status("Fetching I/O events..."):
+                            sv_io_events = client.session_io_events(sv_session_entity_id, sv_session_start_time, "logs-endpoint.events.process-*")
+                        _print_session_view(sv_proc, sv_io_events, sv_alerted_entity_id, sv_alert_id, sv_rule_name, sv_alert_ts, sv_alert_url, show_io=sv_show_io, all_io=sv_all_io, speed=sv_speed, no_sanitize=sv_no_sanitize)
+                except EdopsError as exc:
+                    err.print(f"[red]Error:[/red] {exc}")
 
         elif cmd == "osquery":
             oq_query   = _get_opt(args, "--query")
@@ -1907,7 +1982,7 @@ def osquery_saved_cmd(
 
 @app.command()
 def actions(
-    endpoint_id: Annotated[Optional[str], typer.Option(help="Filter by endpoint agent ID")] = None,
+    endpoint_id: Annotated[Optional[str], typer.Argument(help="Endpoint agent ID — omit to show all recent actions")] = None,
     command: Annotated[Optional[str], typer.Option(help="Filter by command type")] = None,
     page: Annotated[int, typer.Option(help="Page number")] = 1,
     page_size: Annotated[int, typer.Option(help="Results per page (max 100)")] = 20,
@@ -2020,6 +2095,40 @@ def alerts(
 # ── session-view ───────────────────────────────────────────────────────────────
 
 
+def _play_io_chunks(chunks: list[tuple[str, str]], speed: float, sanitize: bool = True) -> None:
+    MAX_GAP = 3.0
+    prev_ts: Optional[datetime] = None
+    pending = ""  # incomplete escape sequence carried over from previous chunk
+    for ts_str, text in chunks:
+        if prev_ts is not None and ts_str:
+            try:
+                ts  = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                gap = min((ts - prev_ts).total_seconds() / speed, MAX_GAP)
+                if gap > 0:
+                    time.sleep(gap)
+            except ValueError:
+                pass
+        block = pending + text
+        pending = ""
+        if sanitize:
+            m = _INCOMPLETE_ESC.search(block)
+            if m:
+                pending = block[m.start():]
+                block   = block[:m.start()]
+            out.file.write(_sanitize_io(block))
+        else:
+            out.file.write(block)
+        out.file.flush()
+        if ts_str:
+            try:
+                prev_ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+    if pending:
+        out.file.write(_sanitize_io(pending) if sanitize else pending)
+        out.file.flush()
+
+
 def _print_session_view(
     proc_events: list[dict],
     io_events: list[dict],
@@ -2028,6 +2137,10 @@ def _print_session_view(
     rule_name: str,
     alert_ts: str,
     alert_url: str = "",
+    show_io: bool = False,
+    all_io: bool = False,
+    speed: float = 1.0,
+    no_sanitize: bool = False,
 ) -> None:
     # Build node map: entity_id → node dict
     nodes: dict[str, dict] = {}
@@ -2068,8 +2181,9 @@ def _print_session_view(
         src  = event.get("_source", event)
         eid  = src.get("process", {}).get("entity_id", "")
         text = _af(src, "process", "io", "text")
+        ts   = _af(src, "@timestamp") or ""
         if text and eid in nodes:
-            nodes[eid]["io"].append(text)
+            nodes[eid]["io"].append((ts, text))
 
     roots = [eid for eid in order
              if not nodes[eid]["parent_eid"] or nodes[eid]["parent_eid"] not in nodes]
@@ -2097,7 +2211,7 @@ def _print_session_view(
         if n["pid"]:
             lbl.append(f"  ({n['pid']})", style="dim")
         if is_alerted:
-            lbl.append("  ◄ alerted", style="red")
+            lbl.append("  << alerted", style="red")
         if nodes[eid]["io"]:
             lbl.append("  [I/O]", style="dim cyan")
         return lbl
@@ -2113,19 +2227,59 @@ def _print_session_view(
         out.print(root_tree)
 
     # ── terminal I/O ───────────────────────────────────────────────────────────
-    io_nodes = [eid for eid in order if nodes[eid]["io"]]
-    if io_nodes:
-        out.print("")
-        out.print("[bold cyan]Terminal I/O[/bold cyan]")
-        for eid in io_nodes:
-            n   = nodes[eid]
-            exe = n["executable"] or n["name"] or eid
-            is_alerted = eid == alerted_entity_id
-            header = Text()
-            header.append(exe, style="bold red" if is_alerted else "bold")
-            header.append(f"  PID {n['pid']}", style="dim")
-            out.print(Panel(Text("".join(n["io"])), title=header, title_align="left",
-                            border_style="red" if is_alerted else "dim"))
+    all_io_nodes = [eid for eid in order if nodes[eid]["io"]]
+    if show_io or all_io:
+        io_nodes = all_io_nodes if all_io else [eid for eid in all_io_nodes if eid == alerted_entity_id]
+        if io_nodes:
+            out.print("")
+            out.print("[bold cyan]Terminal I/O[/bold cyan]")
+            suppressed = len(all_io_nodes) - len(io_nodes)
+            if suppressed:
+                out.print(f"[dim]({suppressed} other process(es) with I/O not shown — use --all-io)[/dim]")
+            speed_note = f"  [dim]{speed}x[/dim]" if speed != 1.0 else "  [dim]real-time[/dim]"
+            if speed > 0:
+                out.print(f"[dim]Playback speed:{speed_note}[/dim]")
+            reset_after = False
+            if no_sanitize:
+                out.print("[yellow]Sanitization disabled — raw terminal sequences will be written.[/yellow]")
+                reset_after = typer.confirm("Reset terminal after playback", default=True)
+            for eid in io_nodes:
+                n   = nodes[eid]
+                exe = n["executable"] or n["name"] or eid
+                is_alerted = eid == alerted_entity_id
+                header = Text()
+                header.append(exe, style="bold red" if is_alerted else "bold")
+                header.append(f"  PID {n['pid']}", style="dim")
+                if is_alerted:
+                    header.append("  << alerted", style="red")
+                out.print(Rule(title=header, style="red" if is_alerted else "dim", align="left"))
+                chunks = n["io"]
+                combined_raw = "".join(text for _, text in chunks)
+                if not no_sanitize and _ALT_SCREEN_RE.search(combined_raw):
+                    out.print("[dim]Note: full-screen TUI (vim/less/etc.) - cursor positioning stripped for safe display[/dim]")
+                if speed > 0 and len(chunks) > 1:
+                    _play_io_chunks(chunks, speed, sanitize=not no_sanitize)
+                else:
+                    payload = combined_raw if no_sanitize else _sanitize_io(combined_raw)
+                    out.file.write(payload)
+                    out.file.flush()
+            if reset_after:
+                sys.stdout.write("\x1bc")
+                sys.stdout.flush()
+            if no_sanitize:
+                # Terminal responses (CPR, color queries) injected into stdin during raw replay
+                # sit in the kernel buffer and pollute the shell after we exit.
+                # Wait for all responses to arrive, then drain the buffer.
+                time.sleep(0.2)
+                try:
+                    import select as _sel, os as _os
+                    fd = sys.stdin.fileno()
+                    while _sel.select([fd], [], [], 0.05)[0]:
+                        _os.read(fd, 4096)
+                except Exception:
+                    pass
+    elif all_io_nodes:
+        out.print(f"\n[dim]Tip: {len(all_io_nodes)} process(es) have terminal I/O - use --io or --all-io to view[/dim]")
 
 
 @app.command()
@@ -2133,8 +2287,12 @@ def session_view(
     alert_id: Annotated[str, typer.Argument(help="Alert document ID (_id)")],
     index:    Annotated[str, typer.Option(help="Process events index")] = "logs-endpoint.events.process-*",
     as_json:  Annotated[bool, typer.Option("--json", help="Output raw JSON")] = False,
+    io:           Annotated[bool, typer.Option("--io", help="Show terminal I/O for the alerted process")] = False,
+    all_io:       Annotated[bool, typer.Option("--all-io", help="Show terminal I/O for all session processes")] = False,
+    speed:        Annotated[float, typer.Option("--speed", help="I/O playback speed (0.5 = half, 1.0 = real-time, 2.0 = double)")] = 1.0,
+    no_sanitize:  Annotated[bool, typer.Option("--no-sanitize", help="Disable I/O sanitization (unsafe — raw escape sequences written to terminal)")] = False,
 ):
-    """Show Session View for an alert: process tree and captured terminal I/O."""
+    """Show Session View for an alert: process tree, and optionally terminal I/O."""
     client = _client()
     try:
         with out.status("Fetching alert..."):
@@ -2145,7 +2303,17 @@ def session_view(
     src               = alert_hit.get("_source", {})
     session_entity_id = _af(src, "process", "entry_leader", "entity_id")
     if not session_entity_id:
-        err.print("[red]Error:[/red] alert has no process.entry_leader.entity_id — not a process alert")
+        has_process = bool(_af(src, "process", "pid") or _af(src, "process", "entity_id"))
+        if has_process:
+            err.print(
+                "[red]Error:[/red] alert has process data but no session leader "
+                "(process.entry_leader.entity_id is missing).\n"
+                "Session View is an optional feature — the Elastic Agent on this host may have it "
+                "disabled, or it was not enabled when this event was captured.\n"
+                "The 'Open Session View' icon will also be absent in Kibana for this alert."
+            )
+        else:
+            err.print("[red]Error:[/red] alert has no process data — Session View requires a process-type alert.")
         raise typer.Exit(1)
 
     alerted_entity_id  = _af(src, "process", "entity_id") or ""
@@ -2177,7 +2345,7 @@ def session_view(
         typer.echo(json.dumps({"process_events": proc_events, "io_events": io_events}, indent=2))
         return
 
-    _print_session_view(proc_events, io_events, alerted_entity_id, alert_id, rule_name, alert_ts, alert_url)
+    _print_session_view(proc_events, io_events, alerted_entity_id, alert_id, rule_name, alert_ts, alert_url, show_io=io, all_io=all_io, speed=speed, no_sanitize=no_sanitize)
 
 
 # ── config ─────────────────────────────────────────────────────────────────────
