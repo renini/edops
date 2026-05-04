@@ -315,6 +315,14 @@ class KibanaClient:
             raise EdopsError(f"Alert not found: {alert_id}")
         return hits[0]
 
+    @staticmethod
+    def _next_cursor(batch: list[dict]) -> Optional[str]:
+        """Extract the search_after cursor from the last event's sort value."""
+        if not batch:
+            return None
+        last_sort = batch[-1].get("sort", [])
+        return str(last_sort[0]) if last_sort else None
+
     def session_process_events(self, session_entity_id: str, session_start_time: str, index: str) -> list[dict]:
         events: list[dict] = []
         cursor: Optional[str] = None
@@ -332,7 +340,7 @@ class KibanaClient:
             if not batch:
                 break
             events.extend(batch)
-            cursor = data.get("cursor")
+            cursor = self._next_cursor(batch)
             if not cursor:
                 break
         return events
@@ -353,7 +361,7 @@ class KibanaClient:
             if not batch:
                 break
             events.extend(batch)
-            cursor = data.get("cursor")
+            cursor = self._next_cursor(batch)
             if not cursor:
                 break
         return events
