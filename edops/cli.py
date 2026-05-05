@@ -205,9 +205,9 @@ def _mac_to_dash(mac: str) -> str:
 
 
 def _build_fleet_kuery(term: str) -> Optional[str]:
-    """KQL for /api/fleet/agents — mirrors the format that works in Kibana.
+    """KQL for /api/fleet/agents.
     Trailing wildcards supplied by the user are stripped; we always append one
-    to the hostname clause ourselves so prefix search always works.
+    to the hostname clause so prefix search always works.
     MAC is searched in both colon and dash format since storage varies.
     Returns None for a bare wildcard so the caller omits the kuery param entirely.
     """
@@ -243,11 +243,15 @@ def agents(
         if as_json:
             typer.echo(json.dumps(result, indent=2))
             return
-        items = result.get("items", [])
+        items = [
+            i for i in result.get("items", [])
+            if any(c.get("type") == "endpoint" for c in i.get("components", []))
+        ]
         if not items:
-            out.print(f"[yellow]No agents found matching '{query}'[/yellow]")
+            suffix = f" matching '{query}'" if query else ""
+            out.print(f"[yellow]No agents found{suffix}[/yellow]")
             return
-        total = result.get("total", len(items))
+        total = len(items)
         title_text = f"Agents matching '{query}'" if query else "All agents"
         t = Table(title=f"{title_text}  ({total} found) @ {_ts()}", title_justify="left")
         t.add_column(Text("AGENT ID", justify="left"), style="cyan", no_wrap=True)
@@ -272,16 +276,12 @@ def agents(
             display_ip  = routable[0] if routable else (all_ips[0] if all_ips else "")
             macs        = host.get("mac", [])
             display_mac = macs[0] if macs else ""
-            os_display  = (
-                os_info.get("full")
-                or os_info.get("name")
-                or os_info.get("platform")
-                or os_info.get("type")
-                or ""
-            )
-            status      = item.get("status", "unknown")
-            s_color     = {"online": "green", "offline": "red", "updating": "yellow", "enrolling": "yellow"}.get(status, "dim")
-            version     = lm.get("elastic", {}).get("agent", {}).get("version") or item.get("agent", {}).get("version", "")
+            os_name    = os_info.get("name") or os_info.get("platform") or ""
+            os_version = os_info.get("version") or ""
+            os_display = f"{os_name} ({os_version})".strip()
+            status  = item.get("status", "unknown")
+            s_color = {"online": "green", "offline": "red", "updating": "yellow", "enrolling": "yellow"}.get(status, "dim")
+            version = lm.get("elastic", {}).get("agent", {}).get("version") or item.get("agent", {}).get("version", "")
             t.add_row(
                 item.get("id", ""),
                 host.get("hostname") or host.get("name", ""),
@@ -2153,6 +2153,28 @@ def _session_term_size(proc_events: list[dict]) -> tuple[int, int]:
     return 0, 0
 
 
+def _infer_term_size(io_events: list[dict]) -> tuple[int, int]:
+    """Infer terminal dimensions from escape sequences in IO events.
+
+    Looks for DECSTBM scroll region (ESC[1;Nr sets bottom margin = N rows)
+    and the maximum column referenced in absolute cursor moves (ESC[row;colH).
+    Falls back to (0, 0) if nothing useful is found."""
+    _stbm = re.compile(r"\x1b\[1;(\d+)r")          # scroll region 1..N → rows=N
+    _cup  = re.compile(r"\x1b\[(?:\d+);(\d+)[Hf]")  # CUP/HVP col position
+    max_rows = 0
+    max_cols = 0
+    for ev in io_events:
+        src  = ev.get("_source", ev)
+        text = _af(src, "process", "io", "text") or ""
+        if not text:
+            continue
+        for m in _stbm.finditer(text):
+            max_rows = max(max_rows, int(m.group(1)))
+        for m in _cup.finditer(text):
+            max_cols = max(max_cols, int(m.group(1)))
+    return max_cols, max_rows
+
+
 def _write_asciicast(
     io_events: list[dict],
     path: str,
@@ -2170,27 +2192,30 @@ def _write_asciicast(
 
     cols, rows = _session_term_size(proc_events or [])
     if not cols or not rows:
-        cols, rows = shutil.get_terminal_size((220, 50))
+        cols, rows = _infer_term_size(io_events)
+    if not cols or not rows:
+        cols, rows = shutil.get_terminal_size((80, 24))
 
-    # Collect (timestamp, entity_id, text) sorted by timestamp
-    evts: list[tuple[datetime, str, str]] = []
+    # Collect events and sort by timestamp, using event.sequence as tiebreaker
+    evts: list[tuple[datetime, int, str, str]] = []
     for ev in io_events:
         src  = ev.get("_source", ev)
         eid  = _af(src, "process", "entity_id")
         ts_str = _af(src, "@timestamp") or ""
         text   = _af(src, "process", "io", "text") or ""
+        seq    = src.get("event", {}).get("sequence", 0) or 0
         if not text:
             continue
         try:
             ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
         except (ValueError, AttributeError):
             continue
-        evts.append((ts, eid, text))
+        evts.append((ts, seq, eid, text))
 
     if not evts:
         return 0
 
-    evts.sort(key=lambda x: x[0])
+    evts.sort(key=lambda x: (x[0], x[1]))
     first_ts = evts[0][0]
 
     header = {
@@ -2208,9 +2233,11 @@ def _write_asciicast(
     # with no internal timing. Split into ~200-byte chunks at escape boundaries so
     # the player shows motion instead of one instantaneous frame.
     _ALT_SCREEN_PAT = re.compile(r"\x1b\[\?1049h")
-    ANIM_THRESHOLD  = 5000  # bytes — below this a single event is fine
-    ANIM_CHUNK      = 200   # bytes per synthetic frame
-    ANIM_INTERVAL   = 0.05  # seconds between frames (50 ms ≈ 20 fps)
+    ANIM_THRESHOLD   = 5000  # bytes — alt-screen animation splitting threshold
+    ANIM_CHUNK       = 200   # bytes per synthetic frame
+    ANIM_INTERVAL    = 0.05  # seconds between animation frames (50 ms ≈ 20 fps)
+    SCROLL_THRESHOLD = 800   # bytes — plain-text events above this get line-split
+    SCROLL_INTERVAL  = 0.015 # seconds between lines (15 ms)
 
     def _split_animation(text: str) -> list[str]:
         chunks: list[str] = []
@@ -2229,7 +2256,7 @@ def _write_asciicast(
 
     with open(path, "w", encoding="utf-8") as f:
         f.write(json.dumps(header) + "\n")
-        for ts, eid, text in evts:
+        for ts, _seq, eid, text in evts:
             if eid not in seen_eids:
                 seen_eids.add(eid)
                 label = f"alerted: {eid}" if eid == alerted_entity_id else f"pid: {eid}"
@@ -2238,11 +2265,19 @@ def _write_asciicast(
                 prev_ts = ts
             normalised = re.sub(r"(?<!\r)\n", "\r\n", text)
             if len(text) >= ANIM_THRESHOLD and _ALT_SCREEN_PAT.search(text):
+                # Alt-screen animation (sl, vim, etc.): chunk at byte boundaries
                 chunks = _split_animation(normalised)
                 for i, chunk in enumerate(chunks):
                     interval = round((ts - prev_ts).total_seconds(), 6) if i == 0 else ANIM_INTERVAL
                     f.write(json.dumps([interval, "o", chunk]) + "\n")
                 prev_ts = ts  # reset to real ts so next event timing is correct
+            elif len(text) >= SCROLL_THRESHOLD and "\n" in text:
+                # Large plain-text output: split at line boundaries to simulate scrolling
+                lines = [p for p in re.split(r"(?<=\n)", normalised) if p]
+                for i, line in enumerate(lines):
+                    interval = round((ts - prev_ts).total_seconds(), 6) if i == 0 else SCROLL_INTERVAL
+                    f.write(json.dumps([interval, "o", line]) + "\n")
+                prev_ts = ts
             else:
                 interval = round((ts - prev_ts).total_seconds(), 6)
                 f.write(json.dumps([interval, "o", normalised]) + "\n")
