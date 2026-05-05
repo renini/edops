@@ -858,7 +858,8 @@ class _ConsoleCompleter:
         "actions":         [],
         "alerts":          ["--status"],
         "session-view":    [],
-        "session-io":      ["--all-io", "--save-cast"],
+        "session-export":  ["--output", "--force", "--gif", "--mp4"],
+        "session-play":    ["--all", "--yes", "-y"],
         "osquery":         ["--query", "--saved-query-id", "--pack-id", "--no-wait"],
         "osquery-results": [],
         "osquery-saved":   [],
@@ -917,8 +918,11 @@ def _console_help() -> None:
         ("actions",                            "List recent actions for this endpoint"),
         ("alerts [--status open|acknowledged|closed]", "List security detection alerts"),
         ("session-view ALERT_ID",                        "Show Session View process tree"),
-        ("session-io ALERT_ID [--all-io]",             "Show terminal I/O for alert's session"),
-        ("  [--save-cast FILE]",                       "  save I/O as asciicast (play: asciinema play, GIF: agg)"),
+        ("session-export ALERT_ID",                    "Export terminal I/O to asciicast file (tty_[comment-]ID.cast)"),
+        ("  [--output FILE] [--force]",                "  override filename / overwrite existing"),
+        ("  [--gif] [--mp4]",                          "  also convert via agg / agg+ffmpeg"),
+        ("session-play ALERT_ID|FILE.cast",            "Replay terminal I/O live in this terminal"),
+        ("  [--all] [-y]",                             "  include all session I/O / skip safety prompt"),
         ("osquery --query SQL",                        "Run osquery live query, wait for results"),
         ("osquery --saved-query-id ID",                "Run a saved osquery query"),
         ("osquery-results ACTION_ID",                  "Show results of a previous osquery run"),
@@ -1142,54 +1146,137 @@ def console(
                 except EdopsError as exc:
                     err.print(f"[red]Error:[/red] {exc}")
 
-        elif cmd == "session-io":
+        elif cmd == "session-export":
             if not args or args[0].startswith("-"):
-                err.print("[red]Error:[/red] usage: session-io ALERT_ID [--all-io] [--speed N] [--no-sanitize] [--save-cast FILE]")
+                err.print("[red]Error:[/red] usage: session-export ALERT_ID [--output FILE] [--force] [--gif] [--mp4]")
             else:
-                sio_alert_id  = args[0]
-                sio_all_io    = "--all-io" in args
-                sio_save_cast = _get_opt(args, "--save-cast")
-                try:
-                    with out.status("Fetching alert..."):
-                        alert_hit = client.get_alert_by_id(sio_alert_id)
-                    sio_src               = alert_hit.get("_source", {})
-                    sio_session_entity_id = _af(sio_src, "process", "entry_leader", "entity_id")
-                    if not sio_session_entity_id:
-                        err.print("[red]Error:[/red] alert has no session leader — Session View may be disabled on this Elastic Agent.")
-                    else:
-                        sio_alerted_entity_id  = _af(sio_src, "process", "entity_id") or ""
-                        sio_alert_ts           = _af(sio_src, "@timestamp") or ""
-                        sio_session_start_time = _af(sio_src, "process", "entry_leader", "start") or sio_alert_ts
-                        sio_rule_name          = (
-                            _af(sio_src, "kibana", "alert", "rule", "name")
-                            or _af(sio_src, "signal", "rule", "name")
-                            or ""
-                        )
-                        sio_base_url  = cfg.url.rstrip("/")
-                        sio_alert_idx = alert_hit.get("_index", "")
-                        sio_alert_url = (
-                            f"{sio_base_url}/app/security/alerts/redirect/{sio_alert_id}"
-                            f"?{urlencode({'index': sio_alert_idx, 'timestamp': sio_alert_ts})}"
-                            if sio_base_url else ""
-                        )
-                        with out.status("Fetching process events..."):
-                            sio_proc = client.session_process_events(sio_session_entity_id, sio_session_start_time, "logs-endpoint.events.process-*")
-                        with out.status("Fetching I/O events..."):
-                            sio_io_events = client.session_io_events(sio_session_entity_id, sio_session_start_time, "logs-endpoint.events.process-*")
-                        if sio_save_cast:
-                            n = _write_asciicast(sio_io_events, sio_save_cast, title=f"edops: {sio_rule_name or sio_alert_id[:16]}", alerted_entity_id=sio_alerted_entity_id, proc_events=sio_proc)
-                            if n:
-                                out.print(f"Saved [bold]{n}[/bold] events to [bold]{sio_save_cast}[/bold]")
-                                out.print(f"[dim]Play:  asciinema play {sio_save_cast}[/dim]")
-                                out.print(f"[dim]GIF:   agg {sio_save_cast} recording.gif[/dim]")
-                                out.print(f"[dim]MP4:   agg {sio_save_cast} recording.gif && ffmpeg -i recording.gif recording.mp4[/dim]")
+                se_alert_id = args[0]
+                se_output   = _get_opt(args, "--output")
+                se_force    = "--force" in args
+                se_gif      = "--gif" in args
+                se_mp4      = "--mp4" in args
+                # Use the active session comment automatically for the filename
+                cast_path   = se_output or _cast_filename(se_alert_id, session_comment)
+                if Path(cast_path).exists() and not se_force:
+                    err.print(f"[red]File already exists:[/red] {cast_path}")
+                    err.print("Use [bold]--output PATH[/bold] or [bold]--force[/bold] to overwrite.")
+                else:
+                    try:
+                        with out.status("Fetching alert..."):
+                            alert_hit = client.get_alert_by_id(se_alert_id)
+                        se_src               = alert_hit.get("_source", {})
+                        se_session_entity_id = _af(se_src, "process", "entry_leader", "entity_id")
+                        if not se_session_entity_id:
+                            err.print("[red]Error:[/red] alert has no session leader — Session View may be disabled on this Elastic Agent.")
+                        else:
+                            se_alerted_entity_id  = _af(se_src, "process", "entity_id") or ""
+                            se_alert_ts           = _af(se_src, "@timestamp") or ""
+                            se_session_start_time = _af(se_src, "process", "entry_leader", "start") or se_alert_ts
+                            se_rule_name          = (
+                                _af(se_src, "kibana", "alert", "rule", "name")
+                                or _af(se_src, "signal", "rule", "name")
+                                or ""
+                            )
+                            se_title = (
+                                f"edops [{session_comment}]: {se_rule_name or se_alert_id[:16]}"
+                                if session_comment else f"edops: {se_rule_name or se_alert_id[:16]}"
+                            )
+                            with out.status("Fetching process events..."):
+                                se_proc = client.session_process_events(se_session_entity_id, se_session_start_time, "logs-endpoint.events.process-*")
+                            with out.status("Fetching I/O events..."):
+                                se_io = client.session_io_events(se_session_entity_id, se_session_start_time, "logs-endpoint.events.process-*")
+                            n = _write_asciicast(se_io, cast_path, title=se_title, alerted_entity_id=se_alerted_entity_id, proc_events=se_proc)
+                            if not n:
+                                _print_no_io(se_alert_id)
                             else:
-                                err.print("[yellow]No I/O events found to save.[/yellow]")
-                            if not sio_all_io:
-                                continue
-                        _print_session_view(sio_proc, sio_io_events, sio_alerted_entity_id, sio_alert_id, sio_rule_name, sio_alert_ts, sio_alert_url, show_io=True, all_io=sio_all_io, show_tree=False)
+                                _print_cast_saved(n, cast_path, gif=se_gif, mp4=se_mp4)
+                                stem = cast_path[:-5] if cast_path.endswith(".cast") else cast_path
+                                if se_gif:
+                                    if _run_converter(["agg", cast_path, f"{stem}.gif"], "agg", "Install: https://github.com/asciinema/agg"):
+                                        out.print(f"\nGIF: [bold]{stem}.gif[/bold]")
+                                if se_mp4:
+                                    import tempfile as _tf
+                                    with _tf.NamedTemporaryFile(suffix=".gif", delete=False) as _tmp:
+                                        _tmp_gif = _tmp.name
+                                    try:
+                                        if _run_converter(["agg", cast_path, _tmp_gif], "agg", "Install: https://github.com/asciinema/agg"):
+                                            _ffmpeg_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-stats"] + (["-y"] if se_force else []) + ["-i", _tmp_gif, f"{stem}.mp4"]
+                                            if _run_converter(_ffmpeg_cmd, "ffmpeg", "Install: https://ffmpeg.org"):
+                                                out.print(f"\nMP4: [bold]{stem}.mp4[/bold]")
+                                    finally:
+                                        Path(_tmp_gif).unlink(missing_ok=True)
+                    except EdopsError as exc:
+                        err.print(f"[red]Error:[/red] {exc}")
+
+        elif cmd == "session-play":
+            if not args or args[0].startswith("-"):
+                err.print("[red]Error:[/red] usage: session-play ALERT_ID|FILE.cast [--all] [-y]")
+            else:
+                import shutil as _shutil, subprocess as _sp, tempfile as _tf2
+                sp_target   = args[0]
+                sp_all      = "--all" in args
+                sp_yes      = "-y" in args or "--yes" in args
+                sp_path     = Path(sp_target)
+                sp_is_cast  = sp_path.exists() or sp_target.endswith(".cast")
+
+                if not sp_yes:
+                    err.print("[yellow]Warning: Rendering untrusted TTY output. Escape sequences may affect your terminal.[/yellow]")
+                    err.print("[dim]Exporting as GIF/MP4 is safer: session-export --gif[/dim]")
+                    sp_ok = input("Continue? [y/N]: ").strip().lower()
+                    if sp_ok != "y":
+                        continue
+
+                sp_temp_cast: Optional[str] = None
+                try:
+                    if sp_is_cast:
+                        if not sp_path.exists():
+                            err.print(f"[red]File not found:[/red] {sp_target}")
+                            continue
+                        sp_cast = str(sp_path)
+                    else:
+                        with out.status("Fetching alert..."):
+                            alert_hit = client.get_alert_by_id(sp_target)
+                        sp_src               = alert_hit.get("_source", {})
+                        sp_session_entity_id = _af(sp_src, "process", "entry_leader", "entity_id")
+                        if not sp_session_entity_id:
+                            err.print("[red]Error:[/red] alert has no session leader.")
+                            continue
+                        sp_alerted_eid    = _af(sp_src, "process", "entity_id") or ""
+                        sp_alert_ts       = _af(sp_src, "@timestamp") or ""
+                        sp_session_start  = _af(sp_src, "process", "entry_leader", "start") or sp_alert_ts
+                        with out.status("Fetching process events..."):
+                            sp_proc = client.session_process_events(sp_session_entity_id, sp_session_start, "logs-endpoint.events.process-*")
+                        with out.status("Fetching I/O events..."):
+                            sp_io = client.session_io_events(sp_session_entity_id, sp_session_start, "logs-endpoint.events.process-*")
+                        if not sp_all:
+                            other_eids = {
+                                _af(ev.get("_source", ev), "process", "entity_id")
+                                for ev in sp_io
+                                if _af(ev.get("_source", ev), "process", "entity_id") != sp_alerted_eid
+                                and _af(ev.get("_source", ev), "process", "io", "text")
+                            }
+                            if other_eids:
+                                out.print(f"[dim]Note: {len(other_eids)} other process(es) have I/O in this session. Use --all to include them.[/dim]")
+                            sp_io = [ev for ev in sp_io if _af(ev.get("_source", ev), "process", "entity_id") == sp_alerted_eid]
+                        with _tf2.NamedTemporaryFile(suffix=".cast", delete=False, mode="w", encoding="utf-8") as _tmp2:
+                            sp_temp_cast = _tmp2.name
+                        n = _write_asciicast(sp_io, sp_temp_cast, alerted_entity_id=sp_alerted_eid, proc_events=sp_proc)
+                        if not n:
+                            _print_no_io(sp_target)
+                            continue
+                        sp_cast = sp_temp_cast
+
+                    if not _shutil.which("asciinema"):
+                        err.print("[red]asciinema not found on PATH.[/red] Install: https://github.com/asciinema/asciinema")
+                        continue
+                    _sp.run(["asciinema", "play", sp_cast])
+                    err.print("\n[dim]If your terminal looks wrong, run: [bold]reset[/bold][/dim]")
+                    err.print("[dim]For safer viewing: session-export --gif (then open the GIF)[/dim]")
                 except EdopsError as exc:
                     err.print(f"[red]Error:[/red] {exc}")
+                finally:
+                    if sp_temp_cast:
+                        Path(sp_temp_cast).unlink(missing_ok=True)
 
         elif cmd == "osquery":
             oq_query   = _get_opt(args, "--query")
@@ -2286,6 +2373,84 @@ def _write_asciicast(
     return len(evts)
 
 
+def _cast_filename(alert_id: str, comment: Optional[str] = None) -> str:
+    """tty[-COMMENT]-{alert_id[:16]}.cast — comment sanitised and included only if ≤30 chars."""
+    if comment:
+        safe = re.sub(r"[^\w-]", "-", comment.strip())
+        safe = re.sub(r"-+", "-", safe).strip("-").lower()
+        if safe and len(safe) <= 30:
+            return f"tty_{safe}-{alert_id[:16]}.cast"
+    return f"tty_{alert_id[:16]}.cast"
+
+
+def _print_no_io(alert_id: str) -> None:
+    err.print("[yellow]No terminal tty I/O captured for this session.[/yellow]\n")
+    err.print("This usually means:")
+    err.print("  • the process had no interactive TTY")
+    err.print("  • eBPF I/O capture was not enabled")
+    err.print("  • capture started after execution began\n")
+    err.print("You can still inspect the session:")
+    err.print(f"  [cyan]edops session-view {alert_id}[/cyan]")
+
+
+def _print_alert_summary(alert_hit: dict, rule_name: str, alert_ts: str) -> None:
+    src          = alert_hit.get("_source", {})
+    host         = _af(src, "host", "name") or _af(src, "host", "hostname") or "-"
+    user         = _af(src, "user", "name") or "-"
+    proc_name    = _af(src, "process", "name") or "-"
+    proc_pid     = _af(src, "process", "pid")
+    proc_parent  = _af(src, "process", "parent", "name")
+    try:
+        ts = datetime.fromisoformat(alert_ts.replace("Z", "+00:00"))
+        ts_fmt = ts.strftime("%Y-%m-%d %H:%M:%S UTC")
+    except Exception:
+        ts_fmt = alert_ts
+    proc_str = proc_name
+    if proc_pid:
+        proc_str += f"  (pid {proc_pid})"
+    if proc_parent:
+        proc_str += f"  [dim]parent: {proc_parent}[/dim]"
+    out.print(f"[bold]Alert  [/bold] {rule_name or '-'}")
+    out.print(f"[bold]Host   [/bold] {host}")
+    out.print(f"[bold]User   [/bold] {user}")
+    out.print(f"[bold]Process[/bold] {proc_str}")
+    out.print(f"[bold]Time   [/bold] {ts_fmt}")
+    out.print("")
+
+
+def _print_cast_saved(n: int, cast_path: str, gif: bool = False, mp4: bool = False) -> None:
+    stem = cast_path[:-5] if cast_path.endswith(".cast") else cast_path
+    if gif or mp4:
+        out.print(f"[1/{'3' if mp4 else '2'}] Session I/O saved -> [bold]{cast_path}[/bold]  [dim](asciicast v3, {n} events)[/dim]")
+        return
+    out.print(f"\nSession I/O exported -> [bold]{cast_path}[/bold]  [dim](asciicast v3, {n} events)[/dim]")
+    out.print("")
+    out.print("[green]Recommended:[/green] convert to GIF for safe sharing and evidence storage")
+    out.print(f"  [dim]agg {cast_path} {stem}.gif[/dim]")
+    out.print("")
+    out.print("[dim]To convert to MP4:[/dim]")
+    out.print(f"  [dim]agg {cast_path} {stem}.gif && ffmpeg -i {stem}.gif {stem}.mp4[/dim]")
+    out.print("")
+    out.print("[dim]To play interactively (renders escape sequences in your terminal):[/dim]")
+    out.print(f"  [dim]asciinema play {cast_path}[/dim]")
+    out.print(f"  [dim]or: edops session-play {cast_path}  (includes safety prompt)[/dim]")
+
+
+def _run_converter(cmd: list[str], tool: str, install_hint: str) -> bool:
+    """Shell out to agg or ffmpeg. Returns True on success."""
+    import shutil as _shutil
+    import subprocess as _sp
+    if not _shutil.which(cmd[0]):
+        err.print(f"[red]{tool} not found on PATH.[/red] {install_hint}")
+        return False
+    try:
+        _sp.run(cmd, check=True)
+        return True
+    except _sp.CalledProcessError as e:
+        err.print(f"[red]{tool} exited with code {e.returncode}[/red]")
+        return False
+
+
 def _print_io_chunks(chunks: list[tuple[str, str]]) -> None:
     pending = ""  # incomplete escape sequence carried over from previous chunk
     for _, text in chunks:
@@ -2421,7 +2586,9 @@ def _print_session_view(
                 out.print(Rule(title=header, style="red" if is_alerted else "dim", align="left"))
                 _print_io_chunks(n["io"])
     elif all_io_nodes:
-        out.print(f"\n[dim]Tip: {len(all_io_nodes)} process(es) have terminal I/O - use: session-io {alert_id}[/dim]")
+        out.print(f"\n[dim]{len(all_io_nodes)} process(es) have terminal I/O captured.[/dim]")
+        out.print(f"[dim]  Export:  session-export {alert_id}[/dim]")
+        out.print(f"[dim]  Replay:  session-play   {alert_id}[/dim]")
 
 
 def _session_alert_context(alert_id: str, client: "KibanaClient") -> tuple:
@@ -2496,16 +2663,28 @@ def session_view(
 
 
 @app.command()
-def session_io(
-    alert_id:    Annotated[str, typer.Argument(help="Alert document ID (_id)")],
-    index:       Annotated[str, typer.Option(help="Process events index")] = "logs-endpoint.events.process-*",
-    all_io:    Annotated[bool, typer.Option("--all-io", help="Show I/O for all session processes (default: alerted process only)")] = False,
-    save_cast: Annotated[Optional[str], typer.Option("--save-cast", help="Save I/O as asciicast v3 file (play: asciinema, GIF: agg)")] = None,
+def session_export(
+    alert_id: Annotated[str, typer.Argument(help="Alert document ID (_id)")],
+    index:    Annotated[str, typer.Option(help="Process events index")] = "logs-endpoint.events.process-*",
+    output:   Annotated[Optional[str], typer.Option("--output", "-o", help="Output filename (default: tty_{alert_id[:16]}.cast)")] = None,
+    comment:  Annotated[Optional[str], typer.Option("--comment", help="Incident/case label included in filename if ≤30 chars (e.g. INC-1231)")] = None,
+    force:    Annotated[bool, typer.Option("--force", help="Overwrite if the output file already exists")] = False,
+    gif:      Annotated[bool, typer.Option("--gif", help="Also produce a GIF via agg")] = False,
+    mp4:      Annotated[bool, typer.Option("--mp4", help="Also produce an MP4 via agg + ffmpeg")] = False,
 ):
-    """Show terminal I/O for an alert's session, and optionally save as asciicast."""
+    """Export terminal I/O for an alert's session to an asciicast file."""
+    import tempfile as _tempfile
+    cast_path = output or _cast_filename(alert_id, comment)
+    if Path(cast_path).exists() and not force:
+        err.print(f"[red]File already exists:[/red] {cast_path}")
+        err.print("Use [bold]--output PATH[/bold] to choose a different name, or [bold]--force[/bold] to overwrite.")
+        raise typer.Exit(1)
+
     client = _client()
-    _, session_entity_id, alerted_entity_id, alert_ts, session_start_time, rule_name, alert_url = \
+    alert_hit, session_entity_id, alerted_entity_id, alert_ts, session_start_time, rule_name, alert_url = \
         _session_alert_context(alert_id, client)
+
+    _print_alert_summary(alert_hit, rule_name, alert_ts)
 
     try:
         with out.status("Fetching process events..."):
@@ -2515,20 +2694,116 @@ def session_io(
     except EdopsError as exc:
         _handle(exc)
 
-    if save_cast:
-        n = _write_asciicast(io_events, save_cast, title=f"edops: {rule_name or alert_id[:16]}", alerted_entity_id=alerted_entity_id, proc_events=proc_events)
-        if n:
-            out.print(f"Saved [bold]{n}[/bold] events to [bold]{save_cast}[/bold]")
-            out.print(f"[dim]Play:  asciinema play {save_cast}[/dim]")
-            out.print(f"[dim]GIF:   agg {save_cast} recording.gif[/dim]")
-            out.print(f"[dim]MP4:   agg {save_cast} recording.gif && ffmpeg -i recording.gif recording.mp4[/dim]")
-        else:
-            err.print("[yellow]No I/O events found to save.[/yellow]")
-        if not all_io:
-            return
+    title = f"edops [{comment}]: {rule_name or alert_id[:16]}" if comment else f"edops: {rule_name or alert_id[:16]}"
+    n = _write_asciicast(io_events, cast_path, title=title, alerted_entity_id=alerted_entity_id, proc_events=proc_events)
+    if not n:
+        _print_no_io(alert_id)
+        return
 
-    _print_session_view(proc_events, io_events, alerted_entity_id, alert_id, rule_name, alert_ts, alert_url,
-                        show_io=True, all_io=all_io, show_tree=False)
+    _print_cast_saved(n, cast_path, gif=gif, mp4=mp4)
+    stem = cast_path[:-5] if cast_path.endswith(".cast") else cast_path
+
+    if gif:
+        gif_path = f"{stem}.gif"
+        out.print(f"[2/2] Converting ASCIICAST -> GIF via agg ...")
+        if _run_converter(["agg", cast_path, gif_path], "agg", "Install: https://github.com/asciinema/agg"):
+            out.print(f"\nGIF ready -> [bold]{gif_path}[/bold]  [dim](open in a browser or GIF viewer)[/dim]")
+    if mp4:
+        with _tempfile.NamedTemporaryFile(suffix=".gif", delete=False) as _tmp:
+            _tmp_gif = _tmp.name
+        try:
+            mp4_path = f"{stem}.mp4"
+            out.print(f"[2/3] Converting ASCIICAST -> GIF via agg (intermediate) ...")
+            if _run_converter(["agg", cast_path, _tmp_gif], "agg", "Install: https://github.com/asciinema/agg"):
+                out.print(f"[3/3] Converting GIF -> MP4 via ffmpeg ...")
+                _ffmpeg_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-stats"] + (["-y"] if force else []) + ["-i", _tmp_gif, mp4_path]
+                if _run_converter(_ffmpeg_cmd, "ffmpeg", "Install: https://ffmpeg.org"):
+                    out.print(f"\nMP4 ready -> [bold]{mp4_path}[/bold]")
+        finally:
+            Path(_tmp_gif).unlink(missing_ok=True)
+
+
+@app.command()
+def session_play(
+    target: Annotated[str, typer.Argument(help="Alert document ID (_id) or path to a .cast file")],
+    index:  Annotated[str, typer.Option(help="Process events index")] = "logs-endpoint.events.process-*",
+    all_io: Annotated[bool, typer.Option("--all", help="Include I/O for all session processes, not just the alerted one")] = False,
+    yes:    Annotated[bool, typer.Option("--yes", "-y", help="Skip the safety prompt")] = False,
+):
+    """Replay a session as live terminal output. Accepts an alert ID or a .cast file."""
+    import shutil as _shutil
+    import subprocess as _sp
+    import tempfile as _tempfile
+
+    target_path  = Path(target)
+    is_cast_file = target_path.exists() or target.endswith(".cast")
+
+    if not yes:
+        err.print("[yellow]Warning: Rendering untrusted TTY output. Escape sequences may affect your terminal.[/yellow]")
+        err.print("[dim]Exporting as GIF/MP4 is safer:  edops session-export --gif ALERT_ID[/dim]")
+        if not typer.confirm("Continue?", default=False):
+            raise typer.Exit(0)
+
+    if is_cast_file:
+        if not target_path.exists():
+            err.print(f"[red]File not found:[/red] {target}")
+            raise typer.Exit(1)
+        cast_path = str(target_path)
+        _temp_cast: Optional[str] = None
+    else:
+        alert_id = target
+        client = _client()
+        alert_hit, session_entity_id, alerted_entity_id, alert_ts, session_start_time, rule_name, alert_url = \
+            _session_alert_context(alert_id, client)
+
+        _print_alert_summary(alert_hit, rule_name, alert_ts)
+
+        try:
+            with out.status("Fetching process events..."):
+                proc_events = client.session_process_events(session_entity_id, session_start_time, index)
+            with out.status("Fetching I/O events..."):
+                io_events = client.session_io_events(session_entity_id, session_start_time, index)
+        except EdopsError as exc:
+            _handle(exc)
+
+        if not all_io:
+            other_eids = {
+                _af(ev.get("_source", ev), "process", "entity_id")
+                for ev in io_events
+                if _af(ev.get("_source", ev), "process", "entity_id") != alerted_entity_id
+                and _af(ev.get("_source", ev), "process", "io", "text")
+            }
+            if other_eids:
+                out.print(f"[dim]Note: {len(other_eids)} other process(es) in this session have I/O. Use --all to include them.[/dim]")
+            io_events = [
+                ev for ev in io_events
+                if _af(ev.get("_source", ev), "process", "entity_id") == alerted_entity_id
+            ]
+
+        with _tempfile.NamedTemporaryFile(suffix=".cast", delete=False, mode="w", encoding="utf-8") as _tmp:
+            _temp_cast = _tmp.name
+
+        n = _write_asciicast(io_events, _temp_cast, alerted_entity_id=alerted_entity_id, proc_events=proc_events)
+        if not n:
+            Path(_temp_cast).unlink(missing_ok=True)
+            _print_no_io(alert_id)
+            return
+        cast_path = _temp_cast
+
+    if not _shutil.which("asciinema"):
+        err.print("[red]asciinema not found on PATH.[/red] Install: https://github.com/asciinema/asciinema")
+        if _temp_cast:
+            Path(_temp_cast).unlink(missing_ok=True)
+        raise typer.Exit(1)
+
+    try:
+        _sp.run(["asciinema", "play", cast_path])
+    finally:
+        if _temp_cast:
+            Path(_temp_cast).unlink(missing_ok=True)
+
+    err.print("\n[dim]If your terminal looks wrong, run: [bold]reset[/bold][/dim]")
+    err.print("[dim]For safer viewing, export first: [cyan]edops session-export --gif ALERT_ID[/cyan][/dim]")
 
 
 # ── config ─────────────────────────────────────────────────────────────────────
