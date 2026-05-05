@@ -858,7 +858,7 @@ class _ConsoleCompleter:
         "actions":         [],
         "alerts":          ["--status"],
         "session-view":    [],
-        "session-export":  ["--output", "--force", "--gif", "--mp4"],
+        "session-export":  ["--output", "--force", "--gif", "--mp4", "--no-intro"],
         "session-play":    ["--all", "--yes", "-y"],
         "osquery":         ["--query", "--saved-query-id", "--pack-id", "--no-wait"],
         "osquery-results": [],
@@ -920,7 +920,7 @@ def _console_help() -> None:
         ("session-view ALERT_ID",                        "Show Session View process tree"),
         ("session-export ALERT_ID",                    "Export terminal I/O to asciicast file (tty_[comment-]ID.cast)"),
         ("  [--output FILE] [--force]",                "  override filename / overwrite existing"),
-        ("  [--gif] [--mp4]",                          "  also convert via agg / agg+ffmpeg"),
+        ("  [--gif] [--mp4] [--no-intro]",             "  also convert via agg / agg+ffmpeg / skip animated intro"),
         ("session-play ALERT_ID|FILE.cast",            "Replay terminal I/O live in this terminal"),
         ("  [--all] [-y]",                             "  include all session I/O / skip safety prompt"),
         ("osquery --query SQL",                        "Run osquery live query, wait for results"),
@@ -1148,13 +1148,14 @@ def console(
 
         elif cmd == "session-export":
             if not args or args[0].startswith("-"):
-                err.print("[red]Error:[/red] usage: session-export ALERT_ID [--output FILE] [--force] [--gif] [--mp4]")
+                err.print("[red]Error:[/red] usage: session-export ALERT_ID [--output FILE] [--force] [--gif] [--mp4] [--no-intro]")
             else:
                 se_alert_id = args[0]
                 se_output   = _get_opt(args, "--output")
                 se_force    = "--force" in args
                 se_gif      = "--gif" in args
                 se_mp4      = "--mp4" in args
+                se_no_intro = "--no-intro" in args
                 # Use the active session comment automatically for the filename
                 cast_path   = se_output or _cast_filename(se_alert_id, session_comment)
                 if Path(cast_path).exists() and not se_force:
@@ -1181,11 +1182,26 @@ def console(
                                 f"edops [{session_comment}]: {se_rule_name or se_alert_id[:16]}"
                                 if session_comment else f"edops: {se_rule_name or se_alert_id[:16]}"
                             )
+                            se_intro_info: Optional[dict] = None
+                            if not se_no_intro:
+                                try:
+                                    se_ts_fmt = datetime.fromisoformat(se_alert_ts.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M UTC")
+                                except Exception:
+                                    se_ts_fmt = se_alert_ts
+                                se_intro_info = {
+                                    "rule_name":  se_rule_name,
+                                    "host":       _af(se_src, "host", "name") or _af(se_src, "host", "hostname") or "",
+                                    "user":       _af(se_src, "user", "name") or "",
+                                    "proc":       _af(se_src, "process", "name") or "",
+                                    "alert_time": se_ts_fmt,
+                                    "alert_id":   se_alert_id,
+                                    "comment":    session_comment or "",
+                                }
                             with out.status("Fetching process events..."):
                                 se_proc = client.session_process_events(se_session_entity_id, se_session_start_time, "logs-endpoint.events.process-*")
                             with out.status("Fetching I/O events..."):
                                 se_io = client.session_io_events(se_session_entity_id, se_session_start_time, "logs-endpoint.events.process-*")
-                            n = _write_asciicast(se_io, cast_path, title=se_title, alerted_entity_id=se_alerted_entity_id, proc_events=se_proc)
+                            n = _write_asciicast(se_io, cast_path, title=se_title, alerted_entity_id=se_alerted_entity_id, proc_events=se_proc, intro_info=se_intro_info)
                             if not n:
                                 _print_no_io(se_alert_id)
                             else:
@@ -2268,6 +2284,7 @@ def _write_asciicast(
     title: str = "",
     alerted_entity_id: str = "",
     proc_events: Optional[list[dict]] = None,
+    intro_info: Optional[dict] = None,
 ) -> int:
     """Write an asciicast v3 file from IO events for GIF/video rendering.
 
@@ -2343,6 +2360,8 @@ def _write_asciicast(
 
     with open(path, "w", encoding="utf-8") as f:
         f.write(json.dumps(header) + "\n")
+        if intro_info:
+            _write_intro(f, cols, rows, intro_info)
         for ts, _seq, eid, text in evts:
             if eid not in seen_eids:
                 seen_eids.add(eid)
@@ -2449,6 +2468,87 @@ def _run_converter(cmd: list[str], tool: str, install_hint: str) -> bool:
     except _sp.CalledProcessError as e:
         err.print(f"[red]{tool} exited with code {e.returncode}[/red]")
         return False
+
+
+def _write_intro(f: Any, cols: int, rows: int, info: dict) -> None:
+    """Write a 2-second animated intro (line-by-line box reveal) to an open cast file."""
+    INTERVAL = 0.065  # seconds between revealed lines
+    TOTAL    = 2.0    # total intro duration
+
+    W     = min(64, max(32, cols - 4))
+    inner = W - 2
+
+    def _ctr(text: str) -> str:
+        text = text[:inner]
+        pad  = inner - len(text)
+        return "║" + " " * (pad // 2) + text + " " * (pad - pad // 2) + "║"
+
+    def _right(text: str) -> str:
+        text = text[:inner]
+        return "║" + " " * (inner - len(text)) + text + "║"
+
+    LABEL_W = 9  # width of "Process: "
+    rule  = (info.get("rule_name") or "")[:inner - LABEL_W]
+    host  = (info.get("host")      or "")[:inner - LABEL_W]
+    user  = (info.get("user")      or "")[:inner - LABEL_W]
+    proc  = (info.get("proc")      or "")[:inner - LABEL_W]
+    atime = (info.get("alert_time") or "")[:inner - LABEL_W]
+    aid   = (info.get("alert_id")  or "")[:16]+".."
+    note  = (info.get("comment")   or "")[:30]
+
+    # Metadata rendered as a left-aligned block, centered as a unit in the box
+    meta_pairs: list[tuple[str, str]] = [
+        ("_id:     ", aid),
+        ("Alert:   ", rule),
+        ("Host:    ", host),
+        ("User:    ", user),
+        ("Process: ", proc),
+        ("Time:    ", atime),
+    ]
+    if note:
+        meta_pairs.append(("Note:    ", note))
+    max_content = max(len(lbl + val) for lbl, val in meta_pairs)
+    block_indent = (inner - max_content) // 2
+
+    def _meta(label: str, value: str) -> str:
+        content   = label + value
+        right_pad = inner - block_indent - len(content)
+        return "║" + " " * block_indent + content + " " * max(0, right_pad) + "║"
+
+    lines: list[str] = [
+        "╔" + "═" * inner + "╗",
+        _ctr(""),
+        _ctr("Elastic Defend Operations"),
+        _ctr("Response Actions CLI"),
+        _ctr("for Elastic Endpoint Security XDR"),
+        _ctr(""),
+        "╠" + "═" * inner + "╣",
+        _ctr(""),
+        _ctr("tty session i/o recording"),
+        _ctr(""),
+        "╠" + "═" * inner + "╣",
+    ]
+    for lbl, val in meta_pairs:
+        lines.append(_meta(lbl, val))
+    lines += [
+        _ctr(""),
+        "╠" + "═" * inner + "╣",
+        _right(f"created with renini/edops ({_VERSION})"),
+        "╚" + "═" * inner + "╝",
+    ]
+
+    n_lines   = len(lines)
+    start_row = max(1, (rows - n_lines) // 2)
+    col_off   = max(1, (cols - W) // 2 + 1)
+
+    f.write(json.dumps([0.0, "o", "\x1b[2J\x1b[H"]) + "\n")
+    for i, line in enumerate(lines):
+        delta = 0.0 if i == 0 else INTERVAL
+        f.write(json.dumps([delta, "o", f"\x1b[{start_row + i};{col_off}H{line}"]) + "\n")
+
+    time_used = INTERVAL * (n_lines - 1)
+    hold      = max(TOTAL - time_used, 0.15)
+    f.write(json.dumps([hold, "o", "\x1b[2J\x1b[H"]) + "\n")
 
 
 def _print_io_chunks(chunks: list[tuple[str, str]]) -> None:
@@ -2671,6 +2771,7 @@ def session_export(
     force:    Annotated[bool, typer.Option("--force", help="Overwrite if the output file already exists")] = False,
     gif:      Annotated[bool, typer.Option("--gif", help="Also produce a GIF via agg")] = False,
     mp4:      Annotated[bool, typer.Option("--mp4", help="Also produce an MP4 via agg + ffmpeg")] = False,
+    no_intro: Annotated[bool, typer.Option("--no-intro", help="Skip the 2-second animated intro")] = False,
 ):
     """Export terminal I/O for an alert's session to an asciicast file."""
     import tempfile as _tempfile
@@ -2695,7 +2796,25 @@ def session_export(
         _handle(exc)
 
     title = f"edops [{comment}]: {rule_name or alert_id[:16]}" if comment else f"edops: {rule_name or alert_id[:16]}"
-    n = _write_asciicast(io_events, cast_path, title=title, alerted_entity_id=alerted_entity_id, proc_events=proc_events)
+
+    src          = alert_hit.get("_source", {})
+    intro_info: Optional[dict] = None
+    if not no_intro:
+        try:
+            ts_fmt = datetime.fromisoformat(alert_ts.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M UTC")
+        except Exception:
+            ts_fmt = alert_ts
+        intro_info = {
+            "rule_name":  rule_name or "",
+            "host":       _af(src, "host", "name") or _af(src, "host", "hostname") or "",
+            "user":       _af(src, "user", "name") or "",
+            "proc":       _af(src, "process", "name") or "",
+            "alert_time": ts_fmt,
+            "alert_id":   alert_id,
+            "comment":    comment or "",
+        }
+
+    n = _write_asciicast(io_events, cast_path, title=title, alerted_entity_id=alerted_entity_id, proc_events=proc_events, intro_info=intro_info)
     if not n:
         _print_no_io(alert_id)
         return
