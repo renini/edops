@@ -1,0 +1,38 @@
+{
+  "_id": "cccc0001-0000-0000-0000-cccccccccc01",
+  "_index": ".internal.alerts-security.alerts-default-000001",
+  "_source": {
+    "@timestamp": "2026-04-28T13:07:14.000Z",
+    "kibana": {
+      "alert": {
+        "rule": {
+          "name": "Malware Prevention Alert",
+          "uuid": "dddd0001-0000-0000-0000-dddddddddd01"
+        },
+        "severity": "critical",
+        "workflow_status": "open",
+        "uuid": "cccc0001-0000-0000-0000-cccccccccc01"
+      }
+    },
+    "host": {
+      "hostname": "workstation-lin-01",
+      "id": "aaaa0001-0000-0000-0000-000000000001"
+    },
+    "agent": {
+      "id": "aaaa0001-0000-0000-0000-000000000001"
+    },
+    "process": {
+      "name": "malware.elf",
+      "pid": 4321,
+      "entity_id": "proc-entity-id-0001",
+      "entry_leader": {
+        "entity_id": "entry-leader-id-0001",
+        "pid": 1234,
+        "name": "bash"
+      },
+      "session_leader": {
+        "entity_id": "entry-leader-id-0001"
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "events": [
+    {
+      "_id": "evt0001",
+      "_source": {
+        "@timestamp": "2026-04-28T13:07:14.000Z",
+        "process": {
+          "entity_id": "entry-leader-id-0001",
+          "pid": 1234,
+          "name": "bash",
+          "args": ["/bin/bash"],
+          "user": { "name": "analyst" }
+        }
+      }
+    },
+    {
+      "_id": "evt0002",
+      "_source": {
+        "@timestamp": "2026-04-28T13:07:15.000Z",
+        "process": {
+          "entity_id": "proc-entity-id-0001",
+          "pid": 4321,
+          "name": "malware.elf",
+          "args": ["./malware.elf"],
+          "user": { "name": "analyst" }
+        }
+      }
+    },
+    {
+      "_id": "evt0003",
+      "_source": {
+        "@timestamp": "2026-04-28T13:07:15.500Z",
+        "process": {
+          "entity_id": "proc-entity-id-0002",
+          "pid": 4322,
+          "name": "sh",
+          "args": ["sh", "-c", "id"],
+          "user": { "name": "root" }
+        }
+      }
+    }
+  ]
+}

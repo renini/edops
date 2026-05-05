@@ -340,7 +340,7 @@ class KibanaClient:
             if not batch:
                 break
             events.extend(batch)
-            cursor = self._next_cursor(batch)
+            cursor = data.get("cursor")
             if not cursor:
                 break
         return events
@@ -361,7 +361,7 @@ class KibanaClient:
             if not batch:
                 break
             events.extend(batch)
-            cursor = self._next_cursor(batch)
+            cursor = data.get("cursor")
             if not cursor:
                 break
         return events

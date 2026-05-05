@@ -5,15 +5,16 @@ import itertools
 import json
 import re
 import shlex
-from urllib.parse import urlencode
 import sys
 import threading
 import time
 import zipfile
 from datetime import datetime, timedelta, timezone
-from importlib.metadata import PackageNotFoundError, version as _pkg_version
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
+from urllib.parse import urlencode
 
 try:
     _VERSION = _pkg_version("edops")
@@ -30,7 +31,7 @@ from rich.text import Text
 from rich.tree import Tree
 
 from .client import EdopsError, KibanaClient
-from .config import Config, load_config, save_config
+from .config import load_config, save_config
 
 app = typer.Typer(
     name="edops",
@@ -1228,7 +1229,9 @@ def console(
             if not args or args[0].startswith("-"):
                 err.print("[red]Error:[/red] usage: session-play ALERT_ID|FILE.cast [--all] [-y]")
             else:
-                import shutil as _shutil, subprocess as _sp, tempfile as _tf2
+                import shutil as _shutil
+                import subprocess as _sp
+                import tempfile as _tf2
                 sp_target   = args[0]
                 sp_all      = "--all" in args
                 sp_yes      = "-y" in args or "--yes" in args
@@ -1367,7 +1370,7 @@ def console(
             try:
                 result    = client.submit_action(cmd, [endpoint_id], comment=session_comment)
                 action_id = result["data"]["id"]
-                with out.status(f"Waiting..."):
+                with out.status("Waiting..."):
                     result = client.wait_for_action(action_id)
                 _print_action(result, False)
             except EdopsError as exc:
@@ -2824,7 +2827,7 @@ def session_export(
 
     if gif:
         gif_path = f"{stem}.gif"
-        out.print(f"[2/2] Converting ASCIICAST -> GIF via agg ...")
+        out.print("[2/2] Converting ASCIICAST -> GIF via agg ...")
         if _run_converter(["agg", cast_path, gif_path], "agg", "Install: https://github.com/asciinema/agg"):
             out.print(f"\nGIF ready -> [bold]{gif_path}[/bold]  [dim](open in a browser or GIF viewer)[/dim]")
     if mp4:
@@ -2832,9 +2835,9 @@ def session_export(
             _tmp_gif = _tmp.name
         try:
             mp4_path = f"{stem}.mp4"
-            out.print(f"[2/3] Converting ASCIICAST -> GIF via agg (intermediate) ...")
+            out.print("[2/3] Converting ASCIICAST -> GIF via agg (intermediate) ...")
             if _run_converter(["agg", cast_path, _tmp_gif], "agg", "Install: https://github.com/asciinema/agg"):
-                out.print(f"[3/3] Converting GIF -> MP4 via ffmpeg ...")
+                out.print("[3/3] Converting GIF -> MP4 via ffmpeg ...")
                 _ffmpeg_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-stats"] + (["-y"] if force else []) + ["-i", _tmp_gif, mp4_path]
                 if _run_converter(_ffmpeg_cmd, "ffmpeg", "Install: https://ffmpeg.org"):
                     out.print(f"\nMP4 ready -> [bold]{mp4_path}[/bold]")

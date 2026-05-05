@@ -1,0 +1,32 @@
+{
+  "events": [
+    {
+      "_id": "io0001",
+      "_source": {
+        "@timestamp": "2026-04-28T13:07:14.100Z",
+        "process": {
+          "entity_id": "entry-leader-id-0001",
+          "pid": 1234,
+          "io": {
+            "type": "tty",
+            "text": "analyst@workstation-lin-01:~$ ./malware.elf\r\n"
+          }
+        }
+      }
+    },
+    {
+      "_id": "io0002",
+      "_source": {
+        "@timestamp": "2026-04-28T13:07:15.200Z",
+        "process": {
+          "entity_id": "proc-entity-id-0001",
+          "pid": 4321,
+          "io": {
+            "type": "tty",
+            "text": "uid=0(root) gid=0(root) groups=0(root)\r\n"
+          }
+        }
+      }
+    }
+  ]
+}
