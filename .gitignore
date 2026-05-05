@@ -31,7 +31,7 @@ htmlcov/
 .ruff_cache/
 
 # Docs gen
-tapes/
+docs/tapes/
 
 # IDEs
 .vscode/
