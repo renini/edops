@@ -2,8 +2,6 @@
 import io
 import zipfile
 
-import pytest
-
 from edops.cli import (
     _af,
     _build_fleet_kuery,
@@ -12,7 +10,6 @@ from edops.cli import (
     _parse_zip_output,
     _sanitize_prefix,
 )
-
 
 # ── _af ───────────────────────────────────────────────────────────────────────
 

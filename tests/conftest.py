@@ -1,9 +1,10 @@
 import json
-import pytest
 from pathlib import Path
 
-from edops.config import Config
+import pytest
+
 from edops.client import KibanaClient
+from edops.config import Config
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 

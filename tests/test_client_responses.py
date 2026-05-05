@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 
-from tests.conftest import AGENT_ID, ACTION_ID, BASE_URL, load_fixture
+from tests.conftest import ACTION_ID, AGENT_ID, BASE_URL, load_fixture
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
