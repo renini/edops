@@ -859,7 +859,7 @@ class _ConsoleCompleter:
         "status":          [],
         "actions":         [],
         "alerts":          ["--status"],
-        "session-view":    ["--io", "--all-io", "--speed", "--no-sanitize"],
+        "session-view":    ["--io", "--all-io", "--speed", "--no-sanitize", "--save-cast"],
         "osquery":         ["--query", "--saved-query-id", "--pack-id", "--no-wait"],
         "osquery-results": [],
         "osquery-saved":   [],
@@ -918,7 +918,8 @@ def _console_help() -> None:
         ("actions",                            "List recent actions for this endpoint"),
         ("alerts [--status open|acknowledged|closed]", "List security detection alerts"),
         ("session-view ALERT_ID [--io] [--all-io]",     "Show Session View; add --io for I/O playback"),
-        ("  [--speed N] [--no-sanitize]",              "  speed multiplier; --no-sanitize for raw output (prompts terminal reset)"),
+        ("  [--speed N] [--no-sanitize]",              "  speed multiplier; --no-sanitize for raw output"),
+        ("  [--save-cast FILE]",                       "  save I/O as asciicast (play: asciinema play, GIF: agg)"),
         ("osquery --query SQL",                        "Run osquery live query, wait for results"),
         ("osquery --saved-query-id ID",                "Run a saved osquery query"),
         ("osquery-results ACTION_ID",                  "Show results of a previous osquery run"),
@@ -1100,7 +1101,7 @@ def console(
 
         elif cmd == "session-view":
             if not args or args[0].startswith("-"):
-                err.print("[red]Error:[/red] usage: session-view ALERT_ID [--io] [--all-io] [--speed N] [--no-sanitize]")
+                err.print("[red]Error:[/red] usage: session-view ALERT_ID [--io] [--all-io] [--speed N] [--no-sanitize] [--save-cast FILE]")
             else:
                 sv_alert_id    = args[0]
                 sv_show_io     = "--io" in args
@@ -1108,6 +1109,7 @@ def console(
                 sv_no_sanitize = "--no-sanitize" in args
                 sv_speed_str   = _get_opt(args, "--speed")
                 sv_speed       = float(sv_speed_str) if sv_speed_str else 1.0
+                sv_save_cast   = _get_opt(args, "--save-cast")
                 try:
                     with out.status("Fetching alert..."):
                         alert_hit = client.get_alert_by_id(sv_alert_id)
@@ -1143,6 +1145,17 @@ def console(
                             sv_proc = client.session_process_events(sv_session_entity_id, sv_session_start_time, "logs-endpoint.events.process-*")
                         with out.status("Fetching I/O events..."):
                             sv_io_events = client.session_io_events(sv_session_entity_id, sv_session_start_time, "logs-endpoint.events.process-*")
+                        if sv_save_cast:
+                            sv_eids: Optional[set[str]] = None
+                            if sv_show_io and sv_alerted_entity_id:
+                                sv_eids = {sv_alerted_entity_id}
+                            n = _write_asciicast(sv_io_events, sv_save_cast, sv_eids, title=f"edops: {sv_rule_name or sv_alert_id[:16]}", alerted_entity_id=sv_alerted_entity_id, proc_events=sv_proc)
+                            if n:
+                                out.print(f"Saved [bold]{n}[/bold] events to [bold]{sv_save_cast}[/bold]")
+                                out.print(f"[dim]Play:  asciinema play {sv_save_cast}[/dim]")
+                                out.print(f"[dim]GIF:   agg {sv_save_cast} recording.gif[/dim]")
+                            else:
+                                err.print("[yellow]No I/O events found to save.[/yellow]")
                         _print_session_view(sv_proc, sv_io_events, sv_alerted_entity_id, sv_alert_id, sv_rule_name, sv_alert_ts, sv_alert_url, show_io=sv_show_io, all_io=sv_all_io, speed=sv_speed, no_sanitize=sv_no_sanitize)
                 except EdopsError as exc:
                     err.print(f"[red]Error:[/red] {exc}")
@@ -2095,6 +2108,93 @@ def alerts(
 # ── session-view ───────────────────────────────────────────────────────────────
 
 
+def _session_term_size(proc_events: list[dict]) -> tuple[int, int]:
+    """Extract original terminal dimensions from session process events."""
+    for ev in proc_events:
+        src = ev.get("_source", ev)
+        c = _af(src, "process", "entry_leader", "tty", "columns")
+        r = _af(src, "process", "entry_leader", "tty", "rows")
+        if c and r:
+            try:
+                return int(c), int(r)
+            except (ValueError, TypeError):
+                pass
+    return 0, 0
+
+
+def _write_asciicast(
+    io_events: list[dict],
+    path: str,
+    entity_ids: Optional[set[str]],
+    title: str = "",
+    alerted_entity_id: str = "",
+    proc_events: Optional[list[dict]] = None,
+) -> int:
+    """Write an asciicast v3 file from IO events for GIF/video rendering.
+
+    No security sanitization is applied. We do remove terminal *response*
+    sequences (CPR \x1b[row;colR, secondary DA, mode reports) that were
+    captured by the PTY as if they were program output — replaying them as
+    output corrupts the recording by repositioning the cursor."""
+    import shutil
+
+    cols, rows = _session_term_size(proc_events or [])
+    if not cols or not rows:
+        cols, rows = shutil.get_terminal_size((220, 50))
+
+    # Collect (timestamp, entity_id, text) sorted by timestamp
+    evts: list[tuple[datetime, str, str]] = []
+    for ev in io_events:
+        src  = ev.get("_source", ev)
+        eid  = _af(src, "process", "entity_id")
+        if entity_ids is not None and eid not in entity_ids:
+            continue
+        ts_str = _af(src, "@timestamp") or ""
+        text   = _af(src, "process", "io", "text") or ""
+        if not text:
+            continue
+        try:
+            ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+        except (ValueError, AttributeError):
+            continue
+        evts.append((ts, eid, text))
+
+    if not evts:
+        return 0
+
+    evts.sort(key=lambda x: x[0])
+    first_ts = evts[0][0]
+
+    header = {
+        "version": 3,
+        "term": {"cols": cols, "rows": rows},
+        "timestamp": int(first_ts.timestamp()),
+        "title": title or "edops session-view",
+    }
+
+    seen_eids: set[str] = set()
+    prev_ts = first_ts
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(json.dumps(header) + "\n")
+        for ts, eid, text in evts:
+            # Emit a marker the first time each process produces output
+            if eid not in seen_eids:
+                seen_eids.add(eid)
+                label = f"alerted: {eid}" if eid == alerted_entity_id else f"pid: {eid}"
+                interval = round((ts - prev_ts).total_seconds(), 6)
+                f.write(json.dumps([interval, "m", label]) + "\n")
+                prev_ts = ts
+            interval = round((ts - prev_ts).total_seconds(), 6)
+            # Elastic captures below the TTY ONLCR layer, so bare \n was never
+            # translated to \r\n. Do it here so the cast player renders correctly.
+            normalised = re.sub(r"(?<!\r)\n", "\r\n", text)
+            f.write(json.dumps([interval, "o", normalised]) + "\n")
+            prev_ts = ts
+
+    return len(evts)
+
+
 def _play_io_chunks(chunks: list[tuple[str, str]], speed: float, sanitize: bool = True) -> None:
     MAX_GAP = 3.0
     prev_ts: Optional[datetime] = None
@@ -2291,6 +2391,7 @@ def session_view(
     all_io:       Annotated[bool, typer.Option("--all-io", help="Show terminal I/O for all session processes")] = False,
     speed:        Annotated[float, typer.Option("--speed", help="I/O playback speed (0.5 = half, 1.0 = real-time, 2.0 = double)")] = 1.0,
     no_sanitize:  Annotated[bool, typer.Option("--no-sanitize", help="Disable I/O sanitization (unsafe — raw escape sequences written to terminal)")] = False,
+    save_cast:    Annotated[Optional[str], typer.Option("--save-cast", help="Save I/O as asciicast v2 file (play with asciinema, convert to GIF with agg)")] = None,
 ):
     """Show Session View for an alert: process tree, and optionally terminal I/O."""
     client = _client()
@@ -2344,6 +2445,21 @@ def session_view(
     if as_json:
         typer.echo(json.dumps({"process_events": proc_events, "io_events": io_events}, indent=2))
         return
+
+    if save_cast:
+        eids: Optional[set[str]] = None
+        if io and alerted_entity_id:
+            eids = {alerted_entity_id}
+        elif not all_io:
+            eids = None  # no filter — save everything when neither flag is given
+        n = _write_asciicast(io_events, save_cast, eids, title=f"edops: {rule_name or alert_id[:16]}", alerted_entity_id=alerted_entity_id, proc_events=proc_events)
+        if n:
+            out.print(f"Saved [bold]{n}[/bold] events to [bold]{save_cast}[/bold]")
+            out.print(f"[dim]Play:  asciinema play {save_cast}[/dim]")
+            out.print(f"[dim]GIF:   agg {save_cast} recording.gif[/dim]")
+            out.print(f"[dim]MP4:   agg {save_cast} recording.gif && ffmpeg -i recording.gif recording.mp4[/dim]")
+        else:
+            err.print("[yellow]No I/O events found to save.[/yellow]")
 
     _print_session_view(proc_events, io_events, alerted_entity_id, alert_id, rule_name, alert_ts, alert_url, show_io=io, all_io=all_io, speed=speed, no_sanitize=no_sanitize)
 
