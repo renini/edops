@@ -125,6 +125,29 @@ pip install -e .
 pipx install -e .
 ```
 
+### Shell completion
+
+edops ships with built-in completion support for `bash`, `zsh`, `fish`, and
+`powershell`. After installing the CLI, run once:
+
+```bash
+edops --install-completion
+```
+
+This writes the completion script for your current shell (auto-detected) and
+adds the sourcing line to the shell's startup file. Open a new shell — `edops
+<TAB>`, subcommands, and option flags now complete.
+
+To inspect the script without installing it (useful when your shell config is
+managed by a dotfiles repo and you want to commit the snippet yourself):
+
+```bash
+edops --show-completion
+```
+
+The interactive `edops console` mode has its own in-process tab-completion and
+does not depend on shell completion.
+
 ______________________________________________________________________
 
 ## Quick Start
