@@ -56,7 +56,7 @@ class KibanaClient:
         if api.startswith("/internal/"):
             kw["headers"] = {**kw.get("headers", {}), "x-elastic-internal-origin": "Kibana"}
         if self._verbose:
-            print(f"  → {method} {url}")
+            print(f"  -> {method} {url}")
             if "params" in kw:
                 print(f"    params: {kw['params']}")
             if "json" in kw:
@@ -76,7 +76,7 @@ class KibanaClient:
                 body_preview = json.dumps(resp.json(), indent=2)
             except Exception:
                 body_preview = resp.text
-            print(f"  ← {resp.status_code}  {body_preview}")
+            print(f"  <- {resp.status_code}  {body_preview}")
         if not resp.is_success:
             try:
                 body = resp.json()
@@ -124,7 +124,7 @@ class KibanaClient:
 
         url = self._base + self._path("/api/endpoint/action/upload")
         if self._verbose:
-            print(f"  → POST {url}  (multipart, file={p.name})")
+            print(f"  -> POST {url}  (multipart, file={p.name})")
         with p.open("rb") as fh:
             try:
                 resp = self._http.post(url, data=data, files={"file": (p.name, fh)})
@@ -372,7 +372,7 @@ class KibanaClient:
             f"/api/endpoint/action/{action_id}/file/{file_id}/download"
         )
         if self._verbose:
-            print(f"  → GET {url}")
+            print(f"  -> GET {url}")
         try:
             resp = self._http.get(url, timeout=120.0)
         except httpx.TimeoutException as exc:
