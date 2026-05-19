@@ -71,6 +71,35 @@ ______________________________________________________________________
 
 ______________________________________________________________________
 
+## Dependencies
+
+edops keeps its runtime dependency surface deliberately small. Every dep pulls
+weight; nothing is included that could trivially be inlined.
+
+| Package | Used for |
+|---|---|
+| [`typer`](https://typer.tiangolo.com/) | CLI parsing, subcommands, help/version output |
+| [`httpx`](https://www.python-httpx.org/) | HTTP client (TLS, custom CA, basic + API-key auth, multipart upload) |
+| [`rich`](https://rich.readthedocs.io/) | Tables, panels, trees, spinners, terminal markup |
+| [`prompt_toolkit`](https://python-prompt-toolkit.readthedocs.io/) | Tab completion + history for the `console` and `shell` modes |
+
+Transitive dependencies are pulled in by these four (e.g. `click`, `markdown-it-py`,
+`pygments`, `shellingham`, `wcwidth`, `anyio`, `certifi`, `idna`, `httpcore`,
+`sniffio`). Run `pip show edops` followed by `pip list` to see the resolved
+versions on your system, or `pip install edops --report -` for a full
+dependency report.
+
+For paranoid environments, install with hash-locked requirements:
+
+```bash
+pip install --require-hashes -r locked-requirements.txt
+```
+
+(generate the lockfile with `pip-compile --generate-hashes` from
+[pip-tools](https://github.com/jazzband/pip-tools)).
+
+______________________________________________________________________
+
 ## Installation
 
 ### From PyPI
@@ -525,6 +554,19 @@ default. Enable it only if you understand the tradeoff:
 ```bash
 edops config set --persist-history   # saves to ~/.config/edops/{shell,console}_history
 ```
+
+### Reporting security issues
+
+Please do **not** open public GitHub issues for security vulnerabilities.
+See [SECURITY.md](SECURITY.md) for the disclosure process and what is in scope.
+
+### Supply chain
+
+Releases on PyPI are built and published from GitHub Actions using
+[trusted publishing](https://docs.pypi.org/trusted-publishers/) (OIDC, no
+long-lived tokens) and signed with
+[PEP 740 attestations](https://docs.pypi.org/attestations/) — verifiable via
+the Sigstore-signed bundle attached to each release on PyPI.
 
 ______________________________________________________________________
 
