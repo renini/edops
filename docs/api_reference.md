@@ -1,6 +1,6 @@
 # Elastic Security API Reference
 
-This document describes every Kibana/Fleet API endpoint used by elastic-edr, including the exact
+This document describes every Kibana/Fleet API endpoint used by edops, including the exact
 response shapes returned by a live **Elastic Stack 9.3.3** cluster. Shapes were captured from a
 real cluster, sanitised, and stored as test fixtures in `tests/fixtures/`. Use this document to
 judge whether the code still works after an Elastic version upgrade.
@@ -9,7 +9,7 @@ judge whether the code still works after an Elastic version upgrade.
 
 ## Authentication & base URL
 
-All requests target the Kibana HTTP API.  The base URL is configurable (`edr config set --url`).
+All requests target the Kibana HTTP API.  The base URL is configurable (`edops config set --url`).
 
 | Auth method | Header / mechanism |
 |---|---|
@@ -33,7 +33,7 @@ ops space:      GET /s/ops/api/endpoint/metadata
 
 ### `GET /api/status`
 
-Kibana health check.  Used by `edr status`.
+Kibana health check.  Used by `edops status`.
 
 **Response shape** (`tests/fixtures/kibana_status.json`):
 
@@ -182,7 +182,7 @@ Full metadata for a single endpoint.
 
 ### `GET /api/fleet/agents`
 
-Fleet view of enrolled agents.  Used by `edr agents` to look up agents by hostname.
+Fleet view of enrolled agents.  Used by `edops agents` to look up agents by hostname.
 
 **Query params:**
 
@@ -437,7 +437,7 @@ Upload a file to one or more endpoints.  Uses `multipart/form-data`.
 
 ### `POST /api/detection_engine/signals/search`
 
-Elasticsearch-style search over security alerts.  Used by `edr alerts`.
+Elasticsearch-style search over security alerts.  Used by `edops alerts`.
 
 **Request body:**
 

@@ -6,7 +6,7 @@ labels: bug
 
 **Command run** (sanitise credentials):
 ```
-edr --verbose <command>
+edops --verbose <command>
 ```
 
 **Expected behaviour:**
@@ -14,7 +14,7 @@ edr --verbose <command>
 **Actual behaviour / error output:**
 
 **Environment:**
-- elastic-edr version (`pip show elastic-edr`):
+- edops version (`pip show edops`):
 - Elastic Stack version:
 - OS:
 - Python version (`python --version`):
