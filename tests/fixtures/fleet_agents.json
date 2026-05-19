@@ -4,12 +4,332 @@
       "id": "aaaa0001-0000-0000-0000-000000000001",
       "type": "PERMANENT",
       "active": true,
-      "enrolled_at": "2026-04-23T06:16:20Z",
-      "last_checkin": "2026-04-28T13:05:27Z",
+      "enrolled_at": "2026-04-01T10:00:00Z",
+      "policy_id": "policy-lin-0001",
+      "last_checkin": "2026-04-28T13:07:14Z",
       "last_checkin_status": "online",
-      "policy_id": "cccc0001-0000-0000-0000-000000000001",
-      "policy_revision": 23,
-      "status": "online",
+      "policy_revision": 3,
+      "outputs": {
+        "fixture-output-0001": {
+          "type": "elasticsearch"
+        }
+      },
+      "components": [
+        {
+          "type": "system/metrics",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0001"
+            },
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "",
+              "payload": {
+                "streams": {
+                  "system/metrics-system.process-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.filesystem-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.memory-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.socket_summary-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.uptime-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.network-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.cpu-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.load-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.diskio-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.fsstat-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.process.summary-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0001"
+            }
+          ],
+          "id": "system/metrics-aaaa0001"
+        },
+        {
+          "type": "filestream",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "filestream-monitoring-endpoint": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "filestream-monitoring-agent": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0001"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0001"
+            }
+          ],
+          "id": "filestream-aaaa0001"
+        },
+        {
+          "type": "beat/metrics",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "",
+              "payload": {
+                "streams": {
+                  "metrics-monitoring-metricbeat": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-osquerybeat": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-filebeat": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0001"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0001"
+            }
+          ],
+          "id": "beat/metrics-aaaa0001"
+        },
+        {
+          "type": "http/metrics",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0001"
+            },
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "metrics-monitoring-edot-collector": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-filebeat-1": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-agent": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-osquerybeat-1": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0001"
+            }
+          ],
+          "id": "http/metrics-aaaa0001"
+        },
+        {
+          "type": "journald",
+          "status": "HEALTHY",
+          "message": "Healthy: communicating with pid '917'",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "journald-system.auth-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "Running",
+                    "status": "HEALTHY"
+                  },
+                  "journald-system.syslog-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "Running",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0001"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0001"
+            }
+          ],
+          "id": "journald-aaaa0001"
+        },
+        {
+          "type": "osquery",
+          "status": "HEALTHY",
+          "message": "Healthy: communicating with pid '920'",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "osquery-osquery_manager.result-c47b628d-6e7b-4525-8ac5-284cebbd961b": {
+                    "error": "",
+                    "status": "STARTING"
+                  },
+                  "osquery-osquery_manager.action.responses-c47b628d-6e7b-4525-8ac5-284cebbd961b": {
+                    "error": "",
+                    "status": "STARTING"
+                  }
+                },
+                "osquery_version": "5.19.0"
+              },
+              "id": "unit-input-aaaa0001"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Running",
+              "payload": {
+                "streams": {
+                  "osquery-osquery_manager.result-c47b628d-6e7b-4525-8ac5-284cebbd961b": {
+                    "error": "",
+                    "status": "STARTING"
+                  },
+                  "osquery-osquery_manager.action.responses-c47b628d-6e7b-4525-8ac5-284cebbd961b": {
+                    "error": "",
+                    "status": "STARTING"
+                  }
+                },
+                "osquery_version": "5.19.0"
+              },
+              "id": "unit-output-aaaa0001"
+            }
+          ],
+          "id": "osquery-aaaa0001"
+        },
+        {
+          "type": "endpoint",
+          "status": "HEALTHY",
+          "message": "Healthy: communicating with endpoint service",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Applied policy 'defend' (Defend policy rev. 9. Agent policy rev. 28.)",
+              "payload": {
+                "error": {
+                  "code": 0,
+                  "message": "Success"
+                }
+              },
+              "id": "unit-input-aaaa0001"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Applied policy 'defend' (Defend policy rev. 9. Agent policy rev. 28.)",
+              "payload": {
+                "error": {
+                  "code": 0,
+                  "message": "Success"
+                }
+              },
+              "id": "unit-output-aaaa0001"
+            }
+          ],
+          "id": "endpoint-aaaa0001"
+        },
+        {
+          "type": "system/metrics",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "metrics-monitoring-endpoint_security": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0001"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0001"
+            }
+          ],
+          "id": "system/metrics-aaaa0001"
+        }
+      ],
       "agent": {
         "id": "aaaa0001-0000-0000-0000-000000000001",
         "version": "9.3.3+build202604082258"
@@ -17,17 +337,30 @@
       "local_metadata": {
         "elastic": {
           "agent": {
+            "build.original": "9.3.3 (build sanitised)",
+            "complete": false,
+            "fips": false,
             "id": "aaaa0001-0000-0000-0000-000000000001",
-            "version": "9.3.3+build202604082258",
-            "upgradeable": false
+            "log_level": "info",
+            "snapshot": false,
+            "unprivileged": false,
+            "upgradeable": false,
+            "version": "9.3.3+build202604082258"
           }
         },
         "host": {
           "architecture": "x86_64",
           "hostname": "workstation-lin-01",
-          "id": "aabbccddeeff00112233445566778899",
-          "ip": ["127.0.0.1/8", "10.0.1.11/24", "::1/128", "fe80::8358:46c0:98e:db99/64"],
-          "mac": ["00:50:56:aa:bb:01"],
+          "id": "host-lin-0001",
+          "ip": [
+            "10.0.1.11/24",
+            "127.0.0.1/8",
+            "::1/128",
+            "fe80::1/64"
+          ],
+          "mac": [
+            "de:ad:be:ef:00:01"
+          ],
           "name": "workstation-lin-01"
         },
         "os": {
@@ -38,18 +371,339 @@
           "platform": "debian",
           "version": "13 (trixie)"
         }
-      }
+      },
+      "status": "online"
     },
     {
       "id": "aaaa0002-0000-0000-0000-000000000002",
       "type": "PERMANENT",
       "active": true,
-      "enrolled_at": "2026-04-22T08:00:00Z",
-      "last_checkin": "2026-04-28T13:04:10Z",
+      "enrolled_at": "2026-04-01T10:00:00Z",
+      "policy_id": "policy-win-0001",
+      "last_checkin": "2026-04-28T13:05:42Z",
       "last_checkin_status": "online",
-      "policy_id": "cccc0001-0000-0000-0000-000000000001",
-      "policy_revision": 23,
-      "status": "online",
+      "policy_revision": 3,
+      "outputs": {
+        "fixture-output-0001": {
+          "type": "elasticsearch"
+        }
+      },
+      "components": [
+        {
+          "type": "endpoint",
+          "status": "HEALTHY",
+          "message": "Healthy: communicating with endpoint service",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Applied policy 'defend' (Defend policy rev. 9. Agent policy rev. 28.)",
+              "payload": {
+                "error": {
+                  "code": 0,
+                  "message": "Success"
+                }
+              },
+              "id": "unit-input-aaaa0002"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Applied policy 'defend' (Defend policy rev. 9. Agent policy rev. 28.)",
+              "payload": {
+                "error": {
+                  "code": 0,
+                  "message": "Success"
+                }
+              },
+              "id": "unit-output-aaaa0002"
+            }
+          ],
+          "id": "endpoint-aaaa0002"
+        },
+        {
+          "type": "osquery",
+          "status": "HEALTHY",
+          "message": "Healthy: communicating with pid '4620'",
+          "units": [
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Running",
+              "payload": {
+                "streams": {
+                  "osquery-osquery_manager.result-c47b628d-6e7b-4525-8ac5-284cebbd961b": {
+                    "error": "",
+                    "status": "STARTING"
+                  },
+                  "osquery-osquery_manager.action.responses-c47b628d-6e7b-4525-8ac5-284cebbd961b": {
+                    "error": "",
+                    "status": "STARTING"
+                  }
+                },
+                "osquery_version": "5.19.0"
+              },
+              "id": "unit-output-aaaa0002"
+            },
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "osquery-osquery_manager.result-c47b628d-6e7b-4525-8ac5-284cebbd961b": {
+                    "error": "",
+                    "status": "STARTING"
+                  },
+                  "osquery-osquery_manager.action.responses-c47b628d-6e7b-4525-8ac5-284cebbd961b": {
+                    "error": "",
+                    "status": "STARTING"
+                  }
+                },
+                "osquery_version": "5.19.0"
+              },
+              "id": "unit-input-aaaa0002"
+            }
+          ],
+          "id": "osquery-aaaa0002"
+        },
+        {
+          "type": "winlog",
+          "status": "HEALTHY",
+          "message": "Healthy: communicating with pid '4628'",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "winlog-system.security-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "Reading from Security",
+                    "status": "HEALTHY"
+                  },
+                  "winlog-system.application-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "Reading from Application",
+                    "status": "HEALTHY"
+                  },
+                  "winlog-system.system-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "Reading from System",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0002"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0002"
+            }
+          ],
+          "id": "winlog-aaaa0002"
+        },
+        {
+          "type": "system/metrics",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "",
+              "payload": {
+                "streams": {
+                  "system/metrics-system.process-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.filesystem-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.memory-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.socket_summary-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.uptime-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.network-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.cpu-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.diskio-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.fsstat-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "system/metrics-system.process.summary-c549f148-017f-4c9f-a988-3607fbdf5510": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0002"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0002"
+            }
+          ],
+          "id": "system/metrics-aaaa0002"
+        },
+        {
+          "type": "filestream",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "filestream-monitoring-endpoint": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "filestream-monitoring-agent": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0002"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0002"
+            }
+          ],
+          "id": "filestream-aaaa0002"
+        },
+        {
+          "type": "beat/metrics",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "",
+              "payload": {
+                "streams": {
+                  "metrics-monitoring-metricbeat": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-osquerybeat": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-filebeat": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0002"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0002"
+            }
+          ],
+          "id": "beat/metrics-aaaa0002"
+        },
+        {
+          "type": "http/metrics",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "metrics-monitoring-edot-collector": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-filebeat-1": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-agent": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  },
+                  "metrics-monitoring-osquerybeat-1": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0002"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0002"
+            }
+          ],
+          "id": "http/metrics-aaaa0002"
+        },
+        {
+          "type": "system/metrics",
+          "status": "HEALTHY",
+          "message": "Healthy",
+          "units": [
+            {
+              "type": "input",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "payload": {
+                "streams": {
+                  "metrics-monitoring-endpoint_security": {
+                    "error": "",
+                    "status": "HEALTHY"
+                  }
+                }
+              },
+              "id": "unit-input-aaaa0002"
+            },
+            {
+              "type": "output",
+              "status": "HEALTHY",
+              "message": "Healthy",
+              "id": "unit-output-aaaa0002"
+            }
+          ],
+          "id": "system/metrics-aaaa0002"
+        }
+      ],
       "agent": {
         "id": "aaaa0002-0000-0000-0000-000000000002",
         "version": "9.3.3+build202604082258"
@@ -57,17 +711,30 @@
       "local_metadata": {
         "elastic": {
           "agent": {
+            "build.original": "9.3.3 (build sanitised)",
+            "complete": false,
+            "fips": false,
             "id": "aaaa0002-0000-0000-0000-000000000002",
-            "version": "9.3.3+build202604082258",
-            "upgradeable": true
+            "log_level": "info",
+            "snapshot": false,
+            "unprivileged": false,
+            "upgradeable": true,
+            "version": "9.3.3+build202604082258"
           }
         },
         "host": {
           "architecture": "x86_64",
           "hostname": "workstation-win-01",
-          "id": "9aa200000000000000000000000000001",
-          "ip": ["fe80::781a:be17:b012:6caf/64", "10.0.1.12/24", "::1/128", "127.0.0.1/8"],
-          "mac": ["00:0c:29:aa:bb:02"],
+          "id": "host-win-0001",
+          "ip": [
+            "10.0.1.12/24",
+            "127.0.0.1/8",
+            "::1/128",
+            "fe80::2/64"
+          ],
+          "mac": [
+            "de:ad:be:ef:00:02"
+          ],
           "name": "workstation-win-01"
         },
         "os": {
@@ -78,7 +745,8 @@
           "platform": "windows",
           "version": "10.0"
         }
-      }
+      },
+      "status": "online"
     }
   ],
   "total": 2,
