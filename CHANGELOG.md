@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `SECURITY.md` — vulnerability disclosure policy, scope, and expected response timeline
+- README sections: runtime Dependencies, Reporting security issues, Supply chain (trusted publishing + PEP 740 attestations)
+- README documentation for `edops --install-completion` / `--show-completion` shell completion (bash, zsh, fish, powershell) — already exposed by Typer, now discoverable
+- PyPI release attestations (PEP 740) — every published artifact carries a Sigstore-signed provenance bundle
+- Tag-vs-pyproject version guard in the release workflow — fails the build when the pushed tag does not match `pyproject.toml`
+- `twine check` step in the release workflow to validate the built distribution before upload
+- `dependabot.yml` watching pip and github-actions dependencies (grouped runtime / dev)
+
+### Changed
+- All GitHub Actions in CI and release workflows pinned to commit SHA (defense against tag-moving supply-chain attacks)
+- `pypa/gh-action-pypi-publish` pinned to v1.14.0 commit (was the moving `release/v1` branch)
+- ruff in CI pinned to a specific version for reproducible linting
+- `typer[all]` → `typer` in `pyproject.toml` — the `[all]` extras are redundant since typer 0.12
+
+### Fixed
+- `edops --verbose` no longer crashes with `UnicodeEncodeError` on Windows consoles using the cp1252 codepage — the request/response arrows are now ASCII (`->` / `<-`) instead of `→` / `←`
+- Stale `edr` / `elastic-edr` references in `docs/api_reference.md` and the bug-report issue template now read `edops`
+- Removed dead `__version__ = "0.1.0"` constant from `edops/__init__.py` (CLI sources its version via `importlib.metadata`, eliminating drift between `pyproject.toml` and the module constant)
+
 ## [0.1.2] - 2026-05-05
 
 ### Added
